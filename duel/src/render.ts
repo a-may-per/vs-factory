@@ -13,6 +13,9 @@ import { generateBgm } from "../../shared/audio/bgm.ts";
 import { ARENA_W, ARENA_H } from "./sim.ts";
 import type { SimEvent, Side, WeaponKind, ScaleKind, CombatMode, BallSkillKind } from "./sim.ts";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 
 const W = 1080, H = 1920, FPS = 30;
 
@@ -116,13 +119,13 @@ export async function renderDuel(
   const lines = readFileSync(eventsPath, "utf-8").trim().split("\n");
   const events: SimEvent[] = lines.map(l => JSON.parse(l));
 
-  const fontDir = new URL("../../shared/fonts/", import.meta.url).pathname;
-  const atlas = new FontAtlas(fontDir + "atlas64.rgba", fontDir + "atlas64.json");
-  const atlasBig = new FontAtlas(fontDir + "atlas96.rgba", fontDir + "atlas96.json");
+  const fontDir = fileURLToPath(new URL("../../shared/fonts/", import.meta.url));
+  const atlas = new FontAtlas(join(fontDir, "atlas64.rgba"), join(fontDir, "atlas64.json"));
+  const atlasBig = new FontAtlas(join(fontDir, "atlas96.rgba"), join(fontDir, "atlas96.json"));
 
-  const artDir = new URL("../godot/art/", import.meta.url).pathname;
-  const baseKnight = new SpriteSheet(artDir + "pumpkin_knight_sheet.png", 48, 48);
-  const baseSlime = new SpriteSheet(artDir + "fire_slime_sheet.png", 48, 48);
+  const artDir = fileURLToPath(new URL("../godot/art/", import.meta.url));
+  const baseKnight = new SpriteSheet(join(artDir, "pumpkin_knight_sheet.png"), 48, 48);
+  const baseSlime = new SpriteSheet(join(artDir, "fire_slime_sheet.png"), 48, 48);
 
   const pickHeroSheet = (name: string, id: Side): SpriteSheet => {
     if (name.includes("吸血鬼")) return baseKnight.withHueShift(-18, 1.48, 1.05);
@@ -448,7 +451,7 @@ export async function renderDuel(
     }
   }
   const sfxPcm = normalize(mixed, 0.92);
-  const sfxWav = `/tmp/duel_audio_${process.pid}.wav`;
+  const sfxWav = join(tmpdir(), `duel_audio_${process.pid}.wav`);
   writeWav(sfxPcm, sfxWav);
 
   // ---------- 预设特效时间轴 ----------

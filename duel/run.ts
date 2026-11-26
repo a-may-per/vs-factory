@@ -9,6 +9,7 @@ import { DUEL_MATCHUPS, CURATED_HERO_MATCHUPS, ALL_FIGHTERS, findFighter, buildC
 import { renderDuel } from "./src/render.ts";
 import { writeFileSync, mkdirSync, readdirSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const PROJ_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -150,7 +151,7 @@ const metrics = evalRetentionMetrics(bestEvents);
 
 const baseStem = `duel_${verTag}_seed${bestSeed}_${matchup.id}`;
 const mp4FileName = `${baseStem}.mp4`;
-const eventsPath = `/tmp/events_${baseStem}.jsonl`;
+const eventsPath = join(tmpdir(), `events_${baseStem}.jsonl`);
 const outMp4 = join(OUT_DIR, mp4FileName);
 const coverPath = join(OUT_DIR, `${baseStem}_cover_3x4.png`);
 const copyPath = join(OUT_DIR, `${baseStem}_upload_copy.txt`);

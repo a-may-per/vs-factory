@@ -7,6 +7,7 @@
 //   4. 无外部音乐时自动使用内置 4 大无版权电音合成器。
 import { mkdirSync, readdirSync, writeFileSync, existsSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { renderMusicBallVideo } from "./music-ball/src/render.ts";
 import { prepareAudioClip, analyzeAudioAxis } from "./music-ball/src/audio-clip.ts";
@@ -118,8 +119,8 @@ for (let i = 0; i < count; i++) {
 
     const id = `mb_${String(i + 1).padStart(2, "0")}_${mode}_${themeId}`;
     const outMp4 = join(outDir, `${id}.mp4`);
-    const wavPath = `/tmp/batch_mb_${seed}.wav`;
-    const axisPath = `/tmp/batch_mb_${seed}.json`;
+    const wavPath = join(tmpdir(), `batch_mb_${seed}.wav`);
+    const axisPath = join(tmpdir(), `batch_mb_${seed}.json`);
 
     let bgmLabel = "";
     let songTitleForHud = titleFlag;

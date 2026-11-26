@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
+import { tmpdir } from "node:os";
 import { writeWav } from "../../shared/audio/sfx.ts";
 
 const SR = 44100;
@@ -197,7 +198,7 @@ export function prepareAudioClip(
     .trim();
   const title = rawName || "Custom Track";
 
-  const fullTmpWav = `/tmp/mb_full_decode_${process.pid}_${Date.now()}.wav`;
+  const fullTmpWav = join(tmpdir(), `mb_full_decode_${process.pid}_${Date.now()}.wav`);
   const decode = spawnSync(
     "ffmpeg",
     ["-y", "-v", "error", "-i", inputPath, "-ac", "1", "-ar", String(SR), "-sample_fmt", "s16", fullTmpWav],

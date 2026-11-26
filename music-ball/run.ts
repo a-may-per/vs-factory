@@ -12,6 +12,7 @@
 //   node music-ball/run.ts --mode all --genre phonk                    # 使用内置电音合成器
 import { mkdirSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { renderMusicBallVideo } from "./src/render.ts";
 import { generateSynthSongAndAxis, type SynthGenre } from "./src/synth-song.ts";
@@ -52,8 +53,8 @@ const durationFlag = getFlag("--duration");
 const titleFlag = getFlag("--title");
 const fullFlag = hasBoolFlag("--full");
 
-const wavPath = `/tmp/music-ball-input-${seed}.wav`;
-const axisPath = `/tmp/mb_axis_${seed}.json`;
+const wavPath = join(tmpdir(), `music-ball-input-${seed}.wav`);
+const axisPath = join(tmpdir(), `mb_axis_${seed}.json`);
 let resolvedSongTitle = titleFlag;
 
 if (songArg && existsSync(songArg)) {

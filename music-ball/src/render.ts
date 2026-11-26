@@ -35,6 +35,9 @@ import {
   renderStaircaseMode,
 } from "./viral-modes.ts";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 
 const FPS = 30;
 const SR = 44100;
@@ -592,7 +595,7 @@ function buildMixedAudioTrack(
     ], totalSec + 0.5, SR),
     0.92,
   );
-  const outWav = `/tmp/mb_mixed_${process.pid}_${Date.now()}.wav`;
+  const outWav = join(tmpdir(), `mb_mixed_${process.pid}_${Date.now()}.wav`);
   writeWav(mixed, outWav);
   return outWav;
 }
@@ -626,9 +629,9 @@ export async function renderMusicBallVideo(
   const totalSec = INTRO_SEC + axis.meta.duration_s + effectiveOutroSec;
   const totalFrames = Math.ceil(totalSec * FPS);
 
-  const fontDir = new URL("../../shared/fonts/", import.meta.url).pathname;
-  const atlas = new FontAtlas(`${fontDir}atlas64.rgba`, `${fontDir}atlas64.json`);
-  const big = new FontAtlas(`${fontDir}atlas96.rgba`, `${fontDir}atlas96.json`);
+  const fontDir = fileURLToPath(new URL("../../shared/fonts/", import.meta.url));
+  const atlas = new FontAtlas(join(fontDir, "atlas64.rgba"), join(fontDir, "atlas64.json"));
+  const big = new FontAtlas(join(fontDir, "atlas96.rgba"), join(fontDir, "atlas96.json"));
 
   const outWav = buildMixedAudioTrack(wavPath, activeNodesForAudio, totalSec, axis.meta.tempo);
 
