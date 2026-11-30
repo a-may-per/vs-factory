@@ -167,6 +167,34 @@ export const SHADOW_LORD: FighterConfig = {
   hookRule: "★ 每次命中加飞刀 · 十二刃电扇绞杀 ★",
 };
 
+export const BLOOD_DROP: FighterConfig = {
+  id: "A",
+  name: "血滴子",
+  title: "飞轮越转越大",
+  maxHp: 1360,
+  speed: 328,
+  contactRange: 92,
+  color: "#ff1f4f",
+  color2: "#7a0018",
+  passiveKind: "rage",
+  passive: { name: "血轮膨胀", description: "飞轮常驻环绕并随时间变大，命中率随之攀升，咬住即一击斩首" },
+  active: {
+    name: "血滴子·索命一击",
+    cooldown: 1.8,
+    damage: 9999,
+    rangeMul: 1,
+    fx: "bolt",
+    description: "飞轮转到对手一侧才甩出，命中按概率吸附，落空则拉回",
+  },
+  style: "aggressive",
+  weaponKind: "blood_drop",
+  scaleKind: "blooddrop",
+  baseReach: 148,
+  baseSpinSpeed: 7.4,
+  baseBlades: 1,
+  hookRule: "★ 飞轮越转越大 · 命中率飙升 · 咬住即斩 ★",
+};
+
 // ====================================================================
 // 机制小球 / 抽象英雄技能模式 (Skill-Ball Mode: combatMode === "skillball")
 // 不靠环绕冷兵器拼刀，而是靠小球自身的物理动词（碰撞寄生吸附 / 吐丝结网 / 认真一拳 / 外放高音伴舞）交互博弈
@@ -725,6 +753,7 @@ export const ALL_FIGHTERS: FighterConfig[] = [
   THUNDER_SLIME,
   BLOOD_REAPER,
   SHADOW_LORD,
+  BLOOD_DROP,
 ];
 
 export interface DuelMatchupPreset {
@@ -988,6 +1017,30 @@ export const WEAPON_MATCHUPS: DuelMatchupPreset[] = [
     hook: "狂化变大死神巨镰 VS 五倍超音速双锯光轮，谁能活到最后？",
     mode: "weapon",
   },
+  {
+    id: "blooddrop_vs_gatling",
+    title: "血滴子 VS 千刃绞肉机",
+    fighterA: { ...BLOOD_DROP, id: "A", maxHp: 2200 },
+    fighterB: { ...SHADOW_LORD, id: "B", maxHp: 2300 },
+    hook: "飞轮越转越大，命中率一路飙升！血滴子 VS 十二刃绞肉机，咬住就是一刀！",
+    mode: "weapon",
+  },
+  {
+    id: "blooddrop_vs_hammer",
+    title: "血滴子 VS 百吨破墙锤",
+    fighterA: { ...BLOOD_DROP, id: "A" },
+    fighterB: { ...THUNDER_SLIME, id: "B" },
+    hook: "飞轮变大命中更准！血滴子 VS 百吨巨锤，咬住就是一刀！",
+    mode: "weapon",
+  },
+  {
+    id: "blooddrop_vs_blade40m",
+    title: "血滴子 VS 四十米大刀",
+    fighterA: { ...BLOOD_DROP, id: "A" },
+    fighterB: { ...VAMPIRE, id: "B" },
+    hook: "索命飞轮越转越大 VS 半屏四十米巨刃，命中即死的对决！",
+    mode: "weapon",
+  },
 ];
 
 export const DUEL_MATCHUPS: DuelMatchupPreset[] = [
@@ -1080,6 +1133,8 @@ export function findFighter(query: string): FighterConfig | undefined {
     scythe: BLOOD_REAPER,
     shadow: SHADOW_LORD,
     gatling: SHADOW_LORD,
+    blooddrop: BLOOD_DROP,
+    blood_drop: BLOOD_DROP,
   };
   if (aliasMap[q]) return aliasMap[q];
   return ALL_FIGHTERS.find(

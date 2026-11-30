@@ -28,8 +28,8 @@ export type BallSkillKind =
   | "fireman_hose"
   | "voodoo_doll"
   | "boxer_rope";
-export type WeaponKind = "greatsword" | "twinblade" | "scythe" | "hammer";
-export type ScaleKind = "reach" | "spin" | "multiweapon" | "titan";
+export type WeaponKind = "greatsword" | "twinblade" | "scythe" | "hammer" | "blood_drop";
+export type ScaleKind = "reach" | "spin" | "multiweapon" | "titan" | "blooddrop";
 
 export interface SkillDef {
   name: string;
@@ -96,6 +96,16 @@ export interface FighterState {
   statLabel: string;
   smashTimer?: number;
   smashFrom?: Side | null;
+  // 血滴子专属状态机：环绕 → 出手 → 吸附/回收
+  bloodDropPhase?: "orbit" | "launch" | "return" | "latched";
+  bloodDropGrowth?: number;
+  bloodDropChance?: number;
+  bloodDropLaunchT?: number;
+  bloodDropKillAt?: number;
+  bloodDropTargetX?: number;
+  bloodDropTargetY?: number;
+  bloodDropHit?: boolean;
+  bloodDropStep?: number;
 }
 
 export type SimEvent =
@@ -146,6 +156,10 @@ export type SimEvent =
       frozen?: boolean;
       vx?: number;
       vy?: number;
+      bloodDropPhase?: "orbit" | "launch" | "return" | "latched";
+      bloodDropGrowth?: number;
+      bloodDropChance?: number;
+      statLabel?: string;
     }
   | { tick: number; t: number; type: "wallBounce"; id: Side; x: number; y: number }
   | { tick: number; t: number; type: "parry"; x: number; y: number; combo: number }
@@ -182,6 +196,23 @@ export type SimEvent =
   | { tick: number; t: number; type: "webHit"; webId: number; id: Side; target: Side; x: number; y: number; value: number; broken: boolean; vx?: number; vy?: number }
   | { tick: number; t: number; type: "latchStart"; id: Side; target: Side; duration: number; x: number; y: number }
   | { tick: number; t: number; type: "latchEnd"; id: Side; x: number; y: number }
+  | {
+      tick: number;
+      t: number;
+      type: "blooddropShot";
+      id: Side;
+      target: Side;
+      x: number;
+      y: number;
+      tx: number;
+      ty: number;
+      hit: boolean;
+      chance: number;
+      flight: number;
+      returnDuration: number;
+      reach: number;
+      growth: number;
+    }
   | { tick: number; t: number; type: "seriousPunch"; id: Side; target: Side; x: number; y: number; tx: number; ty: number; power: number }
   | { tick: number; t: number; type: "railgunShot"; id: Side; target: Side; x: number; y: number; tx: number; ty: number; power: number }
   | { tick: number; t: number; type: "frostNova"; id: Side; target?: Side; x: number; y: number; maxR: number }
@@ -337,9 +368,17 @@ function computeStatLabel(f: FighterState): string {
   if (f.scaleKind === "multiweapon") {
     return f.weaponKind === "twinblade" ? `飞刀 ×${f.bladeCount}` : `战锤 ×${f.bladeCount}`;
   }
+  if (f.scaleKind === "blooddrop") {
+    return `索命飞轮 ${Math.round((f.reach / f.baseReach) * 100)}% · 命中 ${Math.round((f.bloodDropChance ?? 0) * 100)}%`;
+  }
   return f.weaponKind === "hammer"
     ? `巨锤 ${Math.round((f.reach / f.baseReach) * 100)}%`
     : `巨镰 ${Math.round((f.reach / f.baseReach) * 100)}%`;
+}
+
+/** 血滴子命中率：飞轮越大越容易咬住目标，但整体保持低命中高风险定位 */
+function bloodDropHitChance(f: FighterState): number {
+  return clamp(0.16 + (f.bloodDropGrowth ?? 0) * 0.34 + f.rageStacks * 0.006, 0.14, 0.58);
 }
 
 export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number, maxDuration = 28): SimEvent[] {
@@ -372,7 +411,7 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
       vy,
       hp: cfg.maxHp,
       facing: vx >= 0 ? 1 : -1,
-      skillCd: 0,
+      skillCd: scaleKind === "blooddrop" ? 4.8 : 0,
       invulnCd: 0,
       action: "walk",
       actionTimer: 0,
@@ -392,7 +431,12 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
       statLabel: "",
       smashTimer: 0,
       smashFrom: null,
+      bloodDropPhase: "orbit",
+      bloodDropGrowth: 0,
+      bloodDropChance: 0,
+      bloodDropStep: 0,
     };
+    if (scaleKind === "blooddrop") st.bloodDropChance = bloodDropHitChance(st);
     st.statLabel = computeStatLabel(st);
     return st;
   };
@@ -409,7 +453,9 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
           ? "★ 越砍转速越快 · 五倍超音速光轮 ★"
           : f.scaleKind === "multiweapon"
             ? "★ 每次命中加飞刀 · 十二刃电扇绞杀 ★"
-            : "★ 越砸战锤越大 · 轰飞撞墙粉碎 ★";
+            : f.scaleKind === "blooddrop"
+              ? "★ 飞轮越转越大 · 命中率飙升 · 咬住即斩 ★"
+              : "★ 越砸战锤越大 · 轰飞撞墙粉碎 ★";
     emit({
       tick: 0,
       t: 0,
@@ -452,7 +498,9 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
         ? 1 + f.rageStacks * 0.052
         : f.scaleKind === "multiweapon"
           ? 1 + f.rageStacks * 0.032
-          : 1 + f.rageStacks * 0.022;
+          : f.scaleKind === "blooddrop"
+            ? 1 + f.rageStacks * 0.018
+            : 1 + f.rageStacks * 0.022;
     return f.cfg.speed * earlyBoost * Math.min(1.52, stackSpeedBoost);
   }
 
@@ -567,6 +615,8 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
 
   function getBladeSegments(f: FighterState): Array<{ x1: number; y1: number; x2: number; y2: number }> {
     const segs: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+    // 血滴子不是刀锋线段武器，命中完全走专属概率吸附状态机
+    if (f.scaleKind === "blooddrop") return segs;
     const innerR = BASE_RADIUS * f.bodyScale * 0.56;
     for (let k = 0; k < f.bladeCount; k++) {
       const ang = f.weaponAngle + (k * Math.PI * 2) / f.bladeCount;
@@ -597,7 +647,15 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
       // 千刃绞肉机：每层进化实打实 +1 把飞刀，从 3 把一路分裂成 12 把全圆电风扇刀轮！
       caster.bladeCount = Math.min(12, caster.baseBlades + s);
       caster.reach = Math.min(Math.round(caster.baseReach * 1.30), Math.round(caster.baseReach * (1 + s * 0.030)));
-      caster.spinSpeed = Math.min(caster.baseSpinSpeed * 2.10, caster.baseSpinSpeed * (1 + s * 0.105));
+      // 30fps 下 12 刃的半格角为 15°（约 7.85 rad/s），超过就会倒转频闪；限制在混叠阈值以下
+      const aliasSafeSpin = (2 * Math.PI * 0.44 * TICK_RATE) / (MOVE_EVERY * 12);
+      caster.spinSpeed = Math.min(aliasSafeSpin, caster.baseSpinSpeed * (1 + s * 0.105));
+    } else if (caster.scaleKind === "blooddrop") {
+      // 血滴子：飞轮大小由时间成长，层数只做小幅加成；命中率随体型同步上升
+      caster.reach = Math.round(caster.baseReach * (1 + 0.72 * (caster.bloodDropGrowth ?? 0) + s * 0.02));
+      caster.spinSpeed = Math.min(caster.baseSpinSpeed * 1.35, caster.baseSpinSpeed * (1 + s * 0.035));
+      caster.bodyScale = Math.min(1.18, 1.04 + s * 0.014);
+      caster.bloodDropChance = bloodDropHitChance(caster);
     } else {
       // 百吨破墙锤 / 狂化断头斧：巨锤与球体狂化放大
       caster.bodyScale = Math.min(1.52, 1.04 + s * 0.048);
@@ -616,6 +674,8 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
       cd = clamp(0.29 / (0.85 + 0.22 * spinRatio), 0.14, 0.27);
     } else if (caster.scaleKind === "multiweapon") {
       cd = clamp(0.32 - (caster.bladeCount - 3) * 0.013, 0.17, 0.30);
+    } else if (caster.scaleKind === "blooddrop") {
+      cd = clamp(skill.cooldown - caster.rageStacks * 0.06, 1.05, skill.cooldown);
     } else if (caster.weaponKind === "hammer") {
       cd = clamp(0.36 - caster.rageStacks * 0.010, 0.25, 0.36);
     } else {
@@ -664,7 +724,8 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
     }
     const stackMul = 1 + (caster.rageStacks - 1) * stackSlope;
     const tempoMul = time > 5.4 ? 1.15 + Math.min(1.02, (time - 5.4) * 0.084) : 1.15;
-    const damage = Math.max(1, Math.round(rawBase * stackMul * tempoMul));
+    const isInstantKill = caster.weaponKind === "blood_drop";
+    const damage = isInstantKill ? target.hp + 1 : Math.max(1, Math.round(rawBase * stackMul * tempoMul));
     target.hp -= damage;
     target.action = "hit";
     target.actionTimer = 0.25;
@@ -679,6 +740,7 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
       hp: Math.max(0, target.hp),
       x: Math.round(target.x),
       y: Math.round(target.y),
+      tag: isInstantKill ? "一击秒杀" : "",
     });
 
     emit({
@@ -695,7 +757,7 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
       statLabel: caster.statLabel,
     });
 
-    if (caster.cfg.passiveKind === "lifesteal") {
+    if (caster.cfg.passiveKind === "lifesteal" && !isInstantKill) {
       const heal = Math.round(damage * 0.18);
       caster.hp = Math.min(caster.cfg.maxHp, caster.hp + heal);
       emit({
@@ -763,6 +825,143 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
     return false;
   }
 
+  /** 血滴子咬住目标后的锁喉结算：短暂吸附展示，再一击斩首 */
+  function finishBloodDropLatch(caster: FighterState, target: FighterState, tick: number): boolean {
+    applyEvolution(caster);
+    const damage = target.hp + 1;
+    target.hp -= damage;
+    target.action = "hit";
+    target.actionTimer = 0.3;
+    emit({
+      tick,
+      t: time,
+      type: "damage",
+      id: target.cfg.id,
+      value: damage,
+      from: caster.cfg.id,
+      hp: Math.max(0, target.hp),
+      x: Math.round(target.x),
+      y: Math.round(target.y),
+      tag: "一击秒杀",
+    });
+    emit({
+      tick,
+      t: time,
+      type: "buff",
+      id: caster.cfg.id,
+      name: caster.cfg.passive.name,
+      stacks: caster.rageStacks,
+      reach: caster.reach,
+      spinSpeed: Number(caster.spinSpeed.toFixed(2)),
+      bladeCount: caster.bladeCount,
+      bodyScale: Number(caster.bodyScale.toFixed(2)),
+      statLabel: caster.statLabel,
+    });
+    emit({
+      tick,
+      t: time,
+      type: "skillEffect",
+      id: caster.cfg.id,
+      kind: "rage",
+      name: caster.statLabel,
+      x: Math.round(caster.x),
+      y: Math.round(caster.y),
+      stacks: caster.rageStacks,
+    });
+    if (target.hp <= 0) {
+      target.hp = 0;
+      target.alive = false;
+      target.action = "death";
+      emit({ tick, t: time, type: "death", id: target.cfg.id, x: Math.round(target.x), y: Math.round(target.y) });
+      emit({ tick, t: time, type: "end", winner: caster.cfg.id, duration: time });
+      caster.bloodDropPhase = "orbit";
+      caster.bloodDropKillAt = undefined;
+      return true;
+    }
+    return false;
+  }
+
+  /** 血滴子专属状态机：飞轮常驻环绕并随时间变大，冷却就绪且转到对手侧才甩出，命中按概率吸附，落空则拉回 */
+  function updateBloodDrop(f: FighterState, foe: FighterState, tick: number): boolean {
+    if (!f.alive || !foe.alive || f.scaleKind !== "blooddrop") return false;
+    const phase = f.bloodDropPhase ?? "orbit";
+    const flight = 0.22;
+    const returnDuration = flight * 1.4;
+
+    if (phase === "latched") {
+      if (f.bloodDropKillAt !== undefined && time >= f.bloodDropKillAt) {
+        return finishBloodDropLatch(f, foe, tick);
+      }
+      return false;
+    }
+    if (phase === "return") {
+      // 回收动画完整结束后才交还环绕状态，并让飞轮从回收落点继续旋转，避免两个飞轮并存或跳位
+      if (time - (f.bloodDropLaunchT ?? time) >= flight + returnDuration) {
+        const tX = f.bloodDropTargetX ?? f.x + Math.cos(f.weaponAngle) * f.reach;
+        const tY = f.bloodDropTargetY ?? f.y + Math.sin(f.weaponAngle) * f.reach;
+        f.weaponAngle = Math.atan2(f.y - tY, f.x - tX);
+        f.bloodDropPhase = "orbit";
+      }
+      return false;
+    }
+    if (phase === "launch") {
+      if (time - (f.bloodDropLaunchT ?? time) >= flight) f.bloodDropPhase = "orbit";
+      return false;
+    }
+    if (f.skillCd > 0 || foe.invulnCd > 0) return false;
+
+    // 只有飞轮旋转到靠近对手的一侧才允许出手
+    const foeAng = Math.atan2(foe.y - f.y, foe.x - f.x);
+    const diff = Math.atan2(Math.sin(foeAng - f.weaponAngle), Math.cos(foeAng - f.weaponAngle));
+    if (Math.abs(diff) > 0.50) return false;
+
+    const chance = bloodDropHitChance(f);
+    const hit = rng() < chance;
+    // 落空：飞轮擦着对手身侧飞过，随后收回
+    const missAng = foeAng + (rng() < 0.5 ? -1 : 1) * (0.55 + rng() * 0.35);
+    const flyDist = f.reach + 70;
+    const tx = hit ? foe.x : foe.x + Math.cos(missAng) * flyDist;
+    const ty = hit ? foe.y : foe.y + Math.sin(missAng) * flyDist;
+
+    f.bloodDropPhase = hit ? "latched" : "return";
+    f.bloodDropLaunchT = time;
+    f.bloodDropTargetX = tx;
+    f.bloodDropTargetY = ty;
+    f.bloodDropHit = hit;
+    f.bloodDropKillAt = hit ? time + flight + 0.20 : undefined;
+    f.skillCd = clamp(f.cfg.active.cooldown - f.rageStacks * 0.06, 1.05, f.cfg.active.cooldown);
+    f.action = "skill";
+    f.actionTimer = 0.30;
+    timeSinceInteraction = 0;
+    parryCombo = 0;
+
+    emit({
+      tick,
+      t: time,
+      type: "blooddropShot",
+      id: f.cfg.id,
+      target: foe.cfg.id,
+      x: Math.round(f.x + Math.cos(f.weaponAngle) * f.reach),
+      y: Math.round(f.y + Math.sin(f.weaponAngle) * f.reach),
+      tx: Math.round(tx),
+      ty: Math.round(ty),
+      hit,
+      chance: Number(chance.toFixed(3)),
+      flight,
+      returnDuration,
+      reach: f.reach,
+      growth: Number((f.bloodDropGrowth ?? 0).toFixed(3)),
+    });
+    if (hit) {
+      foe.invulnCd = Math.max(foe.invulnCd, 0.9);
+      foe.action = "hit";
+      foe.actionTimer = 0.55;
+      foe.vx *= 0.18;
+      foe.vy *= 0.18;
+    }
+    return false;
+  }
+
   const maxTicks = Math.floor(TICK_RATE * maxDuration);
   for (let tick = 1; tick <= maxTicks; tick++) {
     time = tick * DT;
@@ -770,6 +969,7 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
     timeSinceInteraction += DT;
 
     let endedByWallSmash = false;
+    let endedByBloodDrop = false;
     for (const f of [A, B]) {
       if (!f.alive) continue;
       const foe = f === A ? B : A;
@@ -792,14 +992,45 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
       f.y += f.vy * DT;
       f.facing = f.vx >= 0 ? 1 : -1;
 
-      const overdriveSpin = time > 6 ? 1 + (time - 6) * 0.042 : 1;
+      const overdriveSpin = f.scaleKind === "multiweapon" || f.scaleKind === "blooddrop"
+        ? 1
+        : time > 6 ? 1 + (time - 6) * 0.042 : 1;
       f.weaponAngle += f.spinDir * f.spinSpeed * overdriveSpin * DT;
+
+      if (f.scaleKind === "blooddrop") {
+        // 飞轮随时间持续变大（16s 达到满体型），命中率同步抬升
+        f.bloodDropGrowth = Math.min(1, time / 16);
+        f.reach = Math.round(f.baseReach * (1 + 0.72 * f.bloodDropGrowth + f.rageStacks * 0.02));
+        f.bloodDropChance = bloodDropHitChance(f);
+        f.statLabel = computeStatLabel(f);
+        const step = Math.floor(f.bloodDropGrowth * 4);
+        if (step > (f.bloodDropStep ?? 0)) {
+          f.bloodDropStep = step;
+          emit({
+            tick,
+            t: time,
+            type: "buff",
+            id: f.cfg.id,
+            name: f.cfg.passive.name,
+            stacks: f.rageStacks,
+            reach: f.reach,
+            spinSpeed: Number(f.spinSpeed.toFixed(2)),
+            bladeCount: f.bladeCount,
+            bodyScale: Number(f.bodyScale.toFixed(2)),
+            statLabel: f.statLabel,
+          });
+        }
+      }
+      if (updateBloodDrop(f, foe, tick)) {
+        endedByBloodDrop = true;
+        break;
+      }
       if (bounceWall(f, foe, tick)) {
         endedByWallSmash = true;
         break;
       }
     }
-    if (endedByWallSmash) break;
+    if (endedByWallSmash || endedByBloodDrop) break;
 
     if (A.alive && B.alive) {
       const segsA = getBladeSegments(A);
@@ -888,18 +1119,18 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
           }
         }
 
-        let aCan = A.skillCd <= 0 && B.invulnCd <= 0 && aHitPt !== null;
-        let bCan = B.skillCd <= 0 && A.invulnCd <= 0 && bHitPt !== null;
+        let aCan = A.weaponKind !== "blood_drop" && A.skillCd <= 0 && B.invulnCd <= 0 && aHitPt !== null;
+        let bCan = B.weaponKind !== "blood_drop" && B.skillCd <= 0 && A.invulnCd <= 0 && bHitPt !== null;
 
         // 劣势方绝地反击横扫：当血量落后方贴近对手斩击半径内时，概率触发顺势破防反斩，制造丝血翻盘拉锯感
         const centerDist = Math.hypot(B.x - A.x, B.y - A.y);
-        if (!aCan && bCan && A.hp < B.hp * 0.92 && A.skillCd <= 0 && B.invulnCd <= 0 && centerDist <= A.reach + rB + 18) {
+        if (!aCan && bCan && A.weaponKind !== "blood_drop" && A.hp < B.hp * 0.92 && A.skillCd <= 0 && B.invulnCd <= 0 && centerDist <= A.reach + rB + 18) {
           if (rng() < 0.48) {
             A.weaponAngle = Math.atan2(B.y - A.y, B.x - A.x);
             aHitPt = { cx: B.x, cy: B.y };
             aCan = true;
           }
-        } else if (!bCan && aCan && B.hp < A.hp * 0.92 && B.skillCd <= 0 && A.invulnCd <= 0 && centerDist <= B.reach + rA + 18) {
+        } else if (!bCan && aCan && B.weaponKind !== "blood_drop" && B.hp < A.hp * 0.92 && B.skillCd <= 0 && A.invulnCd <= 0 && centerDist <= B.reach + rA + 18) {
           if (rng() < 0.48) {
             B.weaponAngle = Math.atan2(A.y - B.y, A.x - B.x);
             bHitPt = { cx: A.x, cy: A.y };
@@ -933,9 +1164,11 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
           const aPrefer = A.hp < B.hp ? 0.58 : A.hp > B.hp ? 0.42 : 0.50;
           const first = rng() < aPrefer ? A : B;
           const second = first === A ? B : A;
-          if (first.skillCd <= 0 && second.invulnCd <= 0) {
+          const canBodyStrike = (f: FighterState, other: FighterState) =>
+            f.weaponKind !== "blood_drop" && f.skillCd <= 0 && other.invulnCd <= 0;
+          if (canBodyStrike(first, second)) {
             if (castWeaponHit(first, second, tick, midX, midY)) break;
-          } else if (second.skillCd <= 0 && first.invulnCd <= 0) {
+          } else if (canBodyStrike(second, first)) {
             if (castWeaponHit(second, first, tick, midX, midY)) break;
           } else {
             bounceApart(A, B, 1.04);
@@ -970,6 +1203,10 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
           bladeCount: f.bladeCount,
           bodyScale: Number(f.bodyScale.toFixed(2)),
           spinSpeed: Number(f.spinSpeed.toFixed(2)),
+          bloodDropPhase: f.scaleKind === "blooddrop" ? f.bloodDropPhase : undefined,
+          bloodDropGrowth: f.scaleKind === "blooddrop" ? Number((f.bloodDropGrowth ?? 0).toFixed(3)) : undefined,
+          bloodDropChance: f.scaleKind === "blooddrop" ? Number((f.bloodDropChance ?? 0).toFixed(3)) : undefined,
+          statLabel: f.scaleKind === "blooddrop" ? f.statLabel : undefined,
         });
       }
     }

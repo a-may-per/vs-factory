@@ -7,3 +7,5 @@ __pycache__/
 .godot/
 out/
 .DS_Store
+.idea/
+.vscode/

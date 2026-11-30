@@ -89,6 +89,9 @@ interface FighterView {
   bodyScale: number;
   hookRule: string;
   statLabel: string;
+  bloodDropPhase?: "orbit" | "launch" | "return" | "latched";
+  bloodDropGrowth?: number;
+  bloodDropChance?: number;
   statPulse: number; // 0..1 武器/技能进化徽章 Beat-Pop 缩放脉冲
   trail: TrailNode[];
 }
@@ -218,6 +221,9 @@ export async function renderDuel(
       bodyScale: sp.bodyScale ?? 1.0,
       hookRule: sp.hookRule ?? (isA ? "★ 命中剑长+20% · 吸血恢复" : "★ 命中转速+32% · 伤害递增"),
       statLabel: sp.statLabel ?? (isA ? "剑长 100%" : "转速 100%"),
+      bloodDropPhase: "orbit",
+      bloodDropGrowth: 0,
+      bloodDropChance: 0,
       statPulse: 0,
       trail: [],
     };
@@ -477,6 +483,7 @@ export async function renderDuel(
       | "timeStopShatter"
       | "webCutSpark"
       | "latchClamp"
+      | "blooddropShot"
       | "killExplosion";
     side: Side;
     x: number;
@@ -493,6 +500,11 @@ export async function renderDuel(
     combo?: number;
     val?: number;
     tEnd?: number;
+    flight?: number;
+    returnDuration?: number;
+    reach?: number;
+    growth?: number;
+    hit?: boolean;
     fxStyle?: "bolt" | "whirl";
     ultStyle?: "beam" | "nova" | "rush" | "storm";
     propKind?: string;
@@ -875,7 +887,7 @@ export async function renderDuel(
             ? "剑长+20%"
             : caster.scaleKind === "spin"
               ? "转速+32%"
-              : caster.scaleKind === "multiweapon"
+              : caster.scaleKind === "multiweapon" || caster.scaleKind === "blooddrop"
                 ? ev.statLabel
                 : "巨斧+18%";
       fxList.push({
@@ -1266,6 +1278,12 @@ export async function renderDuel(
       f.bladeCount = ev.bladeCount;
       f.bodyScale = ev.bodyScale;
       f.spinSpeed = ev.spinSpeed;
+      if (f.scaleKind === "blooddrop") {
+        f.bloodDropPhase = ev.bloodDropPhase ?? "orbit";
+        f.bloodDropGrowth = ev.bloodDropGrowth ?? 0;
+        f.bloodDropChance = ev.bloodDropChance ?? 0;
+        if (ev.statLabel) f.statLabel = ev.statLabel;
+      }
       f.latchedTo = ev.latchedTo ?? null;
       f.punchCharge = ev.punchCharge ?? 0;
       f.slowed = ev.slowed ?? false;
@@ -1329,6 +1347,24 @@ export async function renderDuel(
       }
     } else if (ev.type === "latchEnd") {
       byId[ev.id].latchedTo = null;
+    } else if (ev.type === "blooddropShot") {
+      const [r, g, b] = hex(byId[ev.id].color);
+      fxList.push({
+        t0: ev.t,
+        kind: "blooddropShot",
+        side: ev.id,
+        x: ev.x,
+        y: ev.y,
+        tx: ev.tx,
+        ty: ev.ty,
+        flight: ev.flight,
+        returnDuration: ev.returnDuration,
+        reach: ev.reach,
+        growth: ev.growth,
+        hit: ev.hit,
+        text: ev.hit ? "锁喉命中" : "飞轮落空",
+        color: [r, g, b, 255],
+      });
     } else if (ev.type === "cloneSync") {
       activeClones[ev.id] = ev.clones;
     } else if (ev.type === "shurikenSync") {
@@ -1519,12 +1555,26 @@ export async function renderDuel(
         fb.strokeRing(sx, sy, Math.round(outerR * 0.94), Math.max(3, Math.round(6 * cam.zoom)), [r, g, b, fanAlpha]);
         fb.strokeRing(sx, sy, Math.round(outerR * 0.98), 2, [230, 255, 242, Math.round(fanAlpha * 0.8)]);
       }
+    } else if (v.scaleKind === "blooddrop") {
+      // 血滴子：暗红杀气环与虚线轨道只在飞轮环绕时显示，飞出后不留下"第二个轮子"的错觉
+      if ((v.bloodDropPhase ?? "orbit") === "orbit") {
+        const growth = v.bloodDropGrowth ?? 0;
+        const auraAlpha = clamp(70 + Math.round(growth * 110), 70, 180);
+        fb.strokeRing(sx, sy, Math.round(outerR * 0.92), Math.max(3, Math.round((5 + growth * 4) * cam.zoom)), [r, g, b, auraAlpha]);
+        fb.strokeRing(sx, sy, Math.round(outerR * 0.97), 2, [255, 176, 190, 72]);
+        for (let a = 0; a < 12; a++) {
+          const aa = (a * Math.PI) / 6 + tNow * 0.4;
+          fb.fillCircle(sx + Math.cos(aa) * outerR, sy + Math.sin(aa) * outerR, Math.max(2, Math.round(2.5 * cam.zoom)), [r, g, b, 60]);
+        }
+      }
     } else if (spinRatio >= 1.45) {
       const cycloneAlpha = clamp(Math.round((spinRatio - 1.35) * 55), 24, 120);
       fb.strokeRing(sx, sy, Math.round(outerR * 0.93), Math.max(3, Math.round(6 * cam.zoom)), [r, g, b, cycloneAlpha]);
     }
 
     for (let k = 0; k < v.bladeCount; k++) {
+      // 血滴子飞轮飞出后，连公共扫尾弧一起停画，否则会留下第二枚"红白胶囊"看起来像另一个飞轮
+      if (v.scaleKind === "blooddrop" && (v.bloodDropPhase ?? "orbit") !== "orbit") continue;
       const ang = v.weaponAngle + (k * Math.PI * 2) / v.bladeCount;
       const cos = Math.cos(ang);
       const sin = Math.sin(ang);
@@ -1535,9 +1585,29 @@ export async function renderDuel(
       const tx = sx + cos * outerR;
       const ty = sy + sin * outerR;
 
-      // 武器挥砍扇形残影弧（多刃电风扇缩短单刃拖尾，确保 12 把飞刀根根分明不糊成一团！）
-      const maxSpan = v.scaleKind === "multiweapon" ? Math.min(0.42, (Math.PI * 1.15) / Math.max(3, v.bladeCount)) : 1.08;
-      const sweepSpan = clamp(0.36 + (spinRatio - 1) * 0.24 + (v.weaponKind === "greatsword" ? v.rageStacks * 0.03 : 0), 0.16, maxSpan);
+      // 千刃绞肉机：按每帧实际扫过角度补两档半透明残刃，消除 30fps 下飞刀跳格的不流畅感
+      if (v.scaleKind === "multiweapon" && v.spinSpeed > 0.1) {
+        const frameStep = Math.min(1.0, v.spinSpeed / FPS);
+        const ghostW = Math.max(4, Math.round((v.bladeCount >= 9 ? 14 : 17) * cam.zoom * 0.85));
+        for (let pass = 1; pass <= 2; pass++) {
+          const off = (frameStep * pass) / 2;
+          const alpha = pass === 1 ? 52 : 28;
+          for (const sign of [-1, 1]) {
+            const ga = ang + sign * off;
+            const gx = sx + Math.cos(ga) * midR;
+            const gy = sy + Math.sin(ga) * midR;
+            fb.fillRotatedRect(gx, gy, bladeLen, ghostW, ga, [r, g, b, alpha]);
+          }
+        }
+      }
+
+      // 武器挥砍扇形残影弧（多刃风扇的拖尾拉满到相邻刃间距，连成顺滑涡轮风环）
+      const maxSpan = v.scaleKind === "multiweapon"
+        ? Math.min(1.0, ((Math.PI * 2) / Math.max(3, v.bladeCount)) * 0.98)
+        : 1.08;
+      const sweepSpan = v.scaleKind === "multiweapon"
+        ? maxSpan
+        : clamp(0.36 + (spinRatio - 1) * 0.24 + (v.weaponKind === "greatsword" ? v.rageStacks * 0.03 : 0), 0.16, maxSpan);
       const arcStart = dirSign > 0 ? ang - sweepSpan : ang;
       const arcEnd = dirSign > 0 ? ang : ang + sweepSpan;
       fb.drawArc(sx, sy, outerR * 0.88, Math.round((v.scaleKind === "multiweapon" ? 14 : 24) * cam.zoom), arcStart, arcEnd, [r, g, b, 96]);
@@ -1607,6 +1677,36 @@ export async function renderDuel(
         fb.drawArc(sx, sy, outerR * 0.98, Math.round(8 * v.bodyScale * cam.zoom), ang - 0.54, ang + 0.44, [255, 242, 230, 255]);
         fb.fillCircle(headX, headY, Math.round(11 * v.bodyScale * cam.zoom), [255, 226, 96, 255]);
         fb.drawGlowCircle(tx, ty, Math.round(36 * v.bodyScale * cam.zoom), [r, g, b, 195]);
+      } else if (v.weaponKind === "blood_drop") {
+        // 血滴子：锁链牵着的血红齿轮铡刀，随时间和层数持续膨胀；甩出/吸附期间由飞轮特效接管绘制
+        const growth = v.bloodDropGrowth ?? 0;
+        const headR = Math.round((18 + 30 * growth + Math.min(6, v.rageStacks * 0.6)) * cam.zoom);
+        const linkCount = 5 + Math.round(growth * 4);
+        for (let li = 1; li <= linkCount; li++) {
+          const p = li / (linkCount + 1);
+          const lx = hx + (tx - hx) * p;
+          const ly = hy + (ty - hy) * p;
+          fb.fillCircle(Math.round(lx), Math.round(ly), Math.max(3, Math.round(4.5 * cam.zoom)), li % 2 === 0 ? [188, 196, 208, 235] : [96, 104, 122, 235]);
+        }
+        fb.drawLine(hx, hy, tx, ty, Math.max(4, Math.round(7 * cam.zoom)), [42, 32, 40, 255]);
+        fb.drawArc(sx, sy, outerR * 0.94, Math.round(14 * cam.zoom), ang - 0.72, ang + 0.72, [r, g, b, 120]);
+        fb.drawGlowCircle(tx, ty, Math.round(34 * cam.zoom), [r, g, b, 205]);
+        fb.fillCircle(tx, ty, headR + 5, [36, 10, 20, 255]);
+        fb.strokeRing(tx, ty, headR, Math.max(4, Math.round(7 * cam.zoom)), [r, g, b, 255]);
+        fb.strokeRing(tx, ty, Math.max(5, Math.round(headR * 0.55)), 2, [255, 208, 218, 235]);
+        for (let tooth = 0; tooth < 10; tooth++) {
+          const ta = v.weaponAngle * 2.4 + (tooth * Math.PI) / 5;
+          const tr = headR + 7 * cam.zoom;
+          fb.fillRotatedRect(
+            Math.round(tx + Math.cos(ta) * tr),
+            Math.round(ty + Math.sin(ta) * tr),
+            Math.round(13 * cam.zoom),
+            Math.round(5 * cam.zoom),
+            ta,
+            [255, 218, 226, 250],
+          );
+        }
+        fb.fillCircle(tx, ty, Math.max(5, Math.round(7 * cam.zoom)), [255, 236, 240, 255]);
       } else {
         // 百吨破墙锤：重装合金长柄 + 随层数狂暴膨胀的百吨重甲攻城巨锤 + 破墙撞钉 + 狂雷电弧
         const hGrow = 1 + Math.min(0.68, v.rageStacks * 0.068);
@@ -1638,7 +1738,7 @@ export async function renderDuel(
         }
       }
 
-      if (v.scaleKind !== "multiweapon") {
+      if (v.scaleKind !== "multiweapon" && v.scaleKind !== "blooddrop") {
         // 握柄连接点黄金锁扣
         fb.fillCircle(hx, hy, Math.round(7.5 * cam.zoom), [255, 236, 140, 248]);
       }
@@ -2857,6 +2957,7 @@ export async function renderDuel(
     alpha: number,
     tNow: number,
     isDead = false,
+    bloodDropPhase: "orbit" | "launch" | "return" | "latched" = "orbit",
   ) => {
     const a255 = Math.round(255 * alpha);
     const dir = facing >= 0 ? 1 : -1;
@@ -2926,6 +3027,22 @@ export async function renderDuel(
         fb.fillCircle(ex, ey, Math.max(2, Math.round(orbR * 0.05)), [255, 255, 255, a255]);
       }
       fb.fillRoundRect(sx - Math.round(orbR * 0.28), sy + Math.round(orbR * 0.24), Math.round(orbR * 0.56), Math.round(orbR * 0.12), 4, [255, 224, 132, a255]);
+    } else if (weaponKind === "blood_drop") {
+      // 血滴子：暗红索命斗篷 + 额前旋转血轮徽记 + 冰冷白瞳 + 一线血色冷笑
+      fb.fillCircle(sx, sy, Math.round(orbR * 0.80), [42, 8, 22, a255]);
+      fb.drawArc(sx, sy, Math.round(orbR * 0.70), Math.max(6, Math.round(orbR * 0.18)), Math.PI + 0.34, Math.PI * 2 - 0.34, [150, 12, 40, a255]);
+      const emblemY = sy - Math.round(orbR * 0.44);
+      if (bloodDropPhase === "orbit") {
+        fb.strokeRing(sx, emblemY, Math.round(orbR * 0.20), Math.max(3, Math.round(orbR * 0.07)), [255, 52, 92, a255]);
+        fb.fillRotatedRect(sx, emblemY, Math.round(orbR * 0.12), Math.round(orbR * 0.44), tNow * 9, [255, 218, 226, a255]);
+      }
+      for (const es of [-1, 1]) {
+        const ex = sx + es * orbR * 0.27 + dir * 3;
+        const ey = sy - orbR * 0.03;
+        fb.fillRotatedEllipse(ex, ey, Math.round(orbR * 0.16), Math.round(orbR * 0.09), es * 0.18, [255, 238, 240, a255]);
+        fb.fillCircle(ex + dir * 2, ey, Math.max(2, Math.round(orbR * 0.045)), [255, 36, 72, a255]);
+      }
+      fb.drawArc(sx + dir * 3, sy + orbR * 0.20, Math.round(orbR * 0.22), 3, 0.25, Math.PI - 0.25, [255, 92, 120, a255]);
     } else {
       // 狂化断头斧 · 噬魂巨镰：暗紫死神兜帽阴影 + 猩红幽冥双瞳 + 獠牙冷笑
       fb.fillCircle(sx, sy, Math.round(orbR * 0.80), [24, 12, 34, a255]);
@@ -3839,7 +3956,7 @@ export async function renderDuel(
     if (v.combatMode === "skillball") {
       drawSkillBallAvatar(fb, v.ballSkillKind, sx, sy, orbR, v.facing, isHit, alphaVal, tNow, !v.alive, v.color);
     } else {
-      drawWeaponBallAvatar(fb, v.weaponKind, v.scaleKind, sx, sy, orbR, v.facing, isHit, alphaVal, tNow, !v.alive);
+      drawWeaponBallAvatar(fb, v.weaponKind, v.scaleKind, sx, sy, orbR, v.facing, isHit, alphaVal, tNow, !v.alive, v.bloodDropPhase ?? "orbit");
     }
   };
 
@@ -4261,6 +4378,74 @@ export async function renderDuel(
           const sx2 = px + Math.cos(ang) * dist;
           const sy2 = py + Math.sin(ang) * dist;
           fb.drawLine(sx1, sy1, sx2, sy2, 4, [255, 236, 118, ringAlpha]);
+        }
+      } else if (fx.kind === "blooddropShot") {
+        // 血滴子飞轮：甩出→命中吸附目标 / 落空划弧拉回，轮体随成长值变大
+        const flight = fx.flight ?? 0.22;
+        const growth = fx.growth ?? 0;
+        const caster = byId[fx.side];
+        const target = byId[fx.side === "A" ? "B" : "A"];
+        const [ox, oy] = worldToScreen(fx.x, fx.y, cam, shx, shy);
+        const [dx, dy] = worldToScreen(fx.tx ?? fx.x, fx.ty ?? fx.y, cam, shx, shy);
+        const [cx, cy] = worldToScreen(caster.x, caster.y, cam, shx, shy);
+        const headR = Math.round((18 + 30 * growth) * cam.zoom);
+        let hx: number;
+        let hy: number;
+        let alpha = 255;
+        if (age <= flight) {
+          const k = clamp(age / flight, 0, 1);
+          hx = ox + (dx - ox) * k;
+          hy = oy + (dy - oy) * k - Math.sin(k * Math.PI) * 26 * cam.zoom;
+        } else if (fx.hit) {
+          if (age > flight + 0.72) continue;
+          const [tx, ty] = worldToScreen(target.x, target.y, cam, shx, shy);
+          hx = tx;
+          hy = ty;
+          if (age > flight + 0.46) alpha = Math.round(255 * clamp(1 - (age - flight - 0.46) / 0.26, 0, 1));
+        } else {
+          const retDur = fx.returnDuration ?? flight * 1.4;
+          if (age > flight + retDur + 0.03) continue;
+          const back = clamp((age - flight) / retDur, 0, 1);
+          // 回收落点：由目标指向施法者的方向，落在飞轮原本的环绕轨道上，交还环绕时角度无缝衔接
+          const retAng = Math.atan2(cy - dy, cx - dx);
+          const orbitR = (fx.reach ?? 148) * SCALE_X * cam.zoom;
+          const endX = cx + Math.cos(retAng) * orbitR;
+          const endY = cy + Math.sin(retAng) * orbitR;
+          hx = dx + (endX - dx) * back;
+          hy = dy + (endY - dy) * back - Math.sin(back * Math.PI) * 34 * cam.zoom;
+          alpha = 255;
+        }
+        const linkCount = 5 + Math.round(growth * 4);
+        for (let li = 1; li <= linkCount; li++) {
+          const p = li / (linkCount + 1);
+          const lx = Math.round(cx + (hx - cx) * p);
+          const ly = Math.round(cy + (hy - cy) * p);
+          fb.fillCircle(lx, ly, Math.max(3, Math.round(4.5 * cam.zoom)), li % 2 === 0 ? [188, 196, 208, Math.round(alpha * 0.9)] : [96, 104, 122, Math.round(alpha * 0.9)]);
+        }
+        fb.drawLine(cx, cy, hx, hy, Math.max(4, Math.round(7 * cam.zoom)), [42, 32, 40, alpha]);
+        fb.drawGlowCircle(hx, hy, headR + 12, [fx.color[0], fx.color[1], fx.color[2], Math.round(alpha * 0.8)]);
+        fb.fillCircle(hx, hy, headR + 5, [36, 10, 20, alpha]);
+        fb.strokeRing(hx, hy, headR, Math.max(4, Math.round(7 * cam.zoom)), [fx.color[0], fx.color[1], fx.color[2], alpha]);
+        fb.strokeRing(hx, hy, Math.max(5, Math.round(headR * 0.55)), 2, [255, 208, 218, alpha]);
+        const spin = fx.t0 * 22 + age * 30;
+        for (let tooth = 0; tooth < 10; tooth++) {
+          const ta = spin + (tooth * Math.PI) / 5;
+          const tr = headR + 7 * cam.zoom;
+          fb.fillRotatedRect(
+            Math.round(hx + Math.cos(ta) * tr),
+            Math.round(hy + Math.sin(ta) * tr),
+            Math.round(13 * cam.zoom),
+            Math.round(5 * cam.zoom),
+            ta,
+            [255, 218, 226, alpha],
+          );
+        }
+        fb.fillCircle(hx, hy, Math.max(5, Math.round(7 * cam.zoom)), [255, 236, 240, alpha]);
+        if (fx.hit && age > flight) {
+          for (let i = 0; i < 5; i++) {
+            const ta = i * 1.25 + age * 6;
+            fb.drawLine(hx, hy, hx + Math.cos(ta) * (headR + 26), hy + Math.sin(ta) * (headR + 26), 3, [255, 60, 90, Math.round(alpha * 0.7)]);
+          }
         }
       } else if (fx.kind === "skillring") {
         if (age > 0.50) continue;
@@ -4825,7 +5010,7 @@ export async function renderDuel(
       fb.strokeRing(cx, stageY - 58, wOrbR, 6, [wr, wg, wb, 255]);
       drawSkillBallAvatar(fb, winner.ballSkillKind, cx, stageY - 58, wOrbR, 1, false, 1, tNow);
     } else {
-      const winPreview: FighterView = { ...winner, alive: true, reach: Math.min(185, winner.reach * 0.72), bodyScale: 1.08 };
+      const winPreview: FighterView = { ...winner, alive: true, reach: Math.min(185, winner.reach * 0.72), bodyScale: 1.08, bloodDropPhase: "orbit" };
       drawOrbitingWeapons(fb, winPreview, cx, stageY - 58, { zoom: 0.92 }, tNow);
       const wOrbR = 82;
       fb.fillCircle(cx, stageY - 58, wOrbR, [18, 16, 32, 248]);
