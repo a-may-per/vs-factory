@@ -393,7 +393,8 @@ export async function renderDuel(
     } else if (ev.type === "skill") {
       sfxTracks.push({ pcm: synthSfx("skill", 200 + Math.floor(ev.t * 11), 1.04), offsetSec: at, gain: 0.92 });
     } else if (ev.type === "damage") {
-      const isCrit = ev.value >= (byId.A.combatMode === "skillball" ? 48 : 135);
+      const dmgFrom = byId[ev.from];
+      const isCrit = ev.value >= (dmgFrom && dmgFrom.combatMode === "skillball" ? 48 : 135);
       const dmgPitch = isCrit ? 1.08 : PENTA_SCALE[musicalStep % 4];
       sfxTracks.push({
         pcm: synthSfx(isCrit ? "crit" : "punch", 310 + Math.floor(ev.t * 13), dmgPitch),
@@ -514,7 +515,7 @@ export async function renderDuel(
   const deathEv = events.find((e): e is Extract<SimEvent, { type: "death" }> => e.type === "death");
   for (const ev of events) {
     if (ev.type === "parry") {
-      const isSkillBall = byId.A.combatMode === "skillball";
+      const isSkillBall = byId.A.combatMode === "skillball" && byId.B.combatMode === "skillball";
       fxList.push({
         t0: ev.t,
         kind: "parrySpark",

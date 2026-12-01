@@ -27,7 +27,8 @@ export type BallSkillKind =
   | "beyblade_orbit"
   | "fireman_hose"
   | "voodoo_doll"
-  | "boxer_rope";
+  | "boxer_rope"
+  | "weapon_guest";
 export type WeaponKind = "greatsword" | "twinblade" | "scythe" | "hammer" | "blood_drop";
 export type ScaleKind = "reach" | "spin" | "multiweapon" | "titan" | "blooddrop";
 
@@ -1332,6 +1333,14 @@ function computeSkillBallLabel(
   shurikenCount = 0,
   propCount = 0,
 ): string {
+  if (f.ballSkillKind === "weapon_guest") {
+    const ratio = (f.reach / Math.max(1, f.baseReach)) * 100;
+    return f.weaponKind === "blood_drop"
+      ? `索命飞轮 ${Math.round(ratio)}%`
+      : f.scaleKind === "spin" || f.scaleKind === "multiweapon"
+        ? `转速 ${Math.round((f.spinSpeed / Math.max(1, f.baseSpinSpeed)) * 100)}%`
+        : `武器 ${Math.round(ratio)}%`;
+  }
   if (f.ballSkillKind === "vampire_latch") {
     const dur = (1.3 + f.rageStacks * 0.16).toFixed(1);
     return `吸附 ${dur}秒`;
@@ -1416,7 +1425,12 @@ function simulateSkillBall(cfgA: FighterConfig, cfgB: FighterConfig, seed: numbe
 
   const makeBall = (cfg: FighterConfig, x: number, y: number, tx: number, ty: number): SkillBallState => {
     const isA = cfg.id === "A";
-    const ballSkillKind: BallSkillKind = cfg.ballSkillKind ?? (isA ? "vampire_latch" : "spider_web");
+    // 跨模式对局：武器角色作为"武器客人"接入技能球引擎，保留真实武器字段与攻击机制
+    const isWeaponGuest = Boolean(cfg.weaponKind) && cfg.combatMode !== "skillball";
+    const ballSkillKind: BallSkillKind = isWeaponGuest ? "weapon_guest" : (cfg.ballSkillKind ?? (isA ? "vampire_latch" : "spider_web"));
+    const guestReach = cfg.baseReach ?? 162;
+    const guestSpin = cfg.baseSpinSpeed ?? 6.4;
+    const guestBlades = cfg.baseBlades ?? (cfg.weaponKind === "twinblade" ? 2 : 1);
     const baseSpd = Math.max(472, cfg.speed * 1.52);
     const aim = Math.atan2(ty - y, tx - x) + (rng() - 0.5) * 0.05;
     const [vx, vy] = normalize(Math.cos(aim), Math.sin(aim), baseSpd * 1.25);
@@ -1436,15 +1450,15 @@ function simulateSkillBall(cfgA: FighterConfig, cfgB: FighterConfig, seed: numbe
       alive: true,
       weaponKind: cfg.weaponKind ?? "greatsword",
       scaleKind: cfg.scaleKind ?? "reach",
-      weaponAngle: 0,
+      weaponAngle: isWeaponGuest ? aim - (isA ? 1 : -1) * 0.65 : 0,
       spinDir: isA ? 1 : -1,
-      baseSpinSpeed: 6,
-      spinSpeed: 6,
-      baseReach: 140,
-      reach: 140,
-      baseBlades: 1,
-      bladeCount: 1,
-      bodyScale: ballSkillKind === "slime_split" ? 1.52 : 1.08,
+      baseSpinSpeed: isWeaponGuest ? guestSpin : 6,
+      spinSpeed: isWeaponGuest ? guestSpin : 6,
+      baseReach: isWeaponGuest ? guestReach : 140,
+      reach: isWeaponGuest ? guestReach : 140,
+      baseBlades: isWeaponGuest ? guestBlades : 1,
+      bladeCount: isWeaponGuest ? guestBlades : 1,
+      bodyScale: isWeaponGuest ? 1.04 : ballSkillKind === "slime_split" ? 1.52 : 1.08,
       statLabel: "",
       ballSkillKind,
       latchedTo: null,
@@ -1514,8 +1528,8 @@ function simulateSkillBall(cfgA: FighterConfig, cfgB: FighterConfig, seed: numbe
       passiveDesc: f.cfg.passive.description,
       activeName: f.cfg.active.name,
       maxHp: f.cfg.maxHp,
-      combatMode: "skillball",
-      ballSkillKind: f.ballSkillKind,
+      combatMode: f.ballSkillKind === "weapon_guest" ? "weapon" : "skillball",
+      ballSkillKind: f.ballSkillKind === "weapon_guest" ? undefined : f.ballSkillKind,
       weaponKind: f.weaponKind,
       scaleKind: f.scaleKind,
       reach: f.reach,
@@ -1799,6 +1813,44 @@ function simulateSkillBall(cfgA: FighterConfig, cfgB: FighterConfig, seed: numbe
 
   function evolveBall(f: SkillBallState, tick: number) {
     f.rageStacks = Math.min(12, f.rageStacks + 1);
+    if (f.ballSkillKind === "weapon_guest") {
+      const s = f.rageStacks;
+      if (f.scaleKind === "reach") {
+        f.reach = Math.min(Math.round(f.baseReach * 2.18), Math.round(f.baseReach * (1 + s * 0.118)));
+        f.spinSpeed = Math.min(f.baseSpinSpeed * 1.80, f.baseSpinSpeed * (1 + s * 0.08));
+      } else if (f.scaleKind === "spin") {
+        f.reach = Math.min(Math.round(f.baseReach * 1.62), Math.round(f.baseReach * (1 + s * 0.062)));
+        f.spinSpeed = Math.min(f.baseSpinSpeed * 5.2, f.baseSpinSpeed * (1 + s * 0.42));
+      } else if (f.scaleKind === "multiweapon") {
+        f.bladeCount = Math.min(12, f.baseBlades + s);
+        f.reach = Math.min(Math.round(f.baseReach * 1.30), Math.round(f.baseReach * (1 + s * 0.030)));
+        const aliasSafeSpin = (2 * Math.PI * 0.44 * TICK_RATE) / (MOVE_EVERY * Math.max(3, f.bladeCount));
+        f.spinSpeed = Math.min(aliasSafeSpin, f.baseSpinSpeed * (1 + s * 0.105));
+      } else if (f.scaleKind === "blooddrop") {
+        f.reach = Math.round(f.baseReach * (1 + 0.72 * Math.min(1, time / 16) + s * 0.02));
+        f.spinSpeed = Math.min(f.baseSpinSpeed * 1.35, f.baseSpinSpeed * (1 + s * 0.035));
+      } else {
+        f.bodyScale = Math.min(1.52, 1.04 + s * 0.048);
+        f.reach = Math.min(Math.round(f.baseReach * 2.08), Math.round(f.baseReach * (1 + s * 0.108)));
+        f.spinSpeed = Math.min(f.baseSpinSpeed * 1.88, f.baseSpinSpeed * (1 + s * 0.088));
+      }
+      f.bodyScale = Math.min(1.18, 1.04 + s * 0.014);
+      f.statLabel = computeSkillBallLabel(f, 0, 0, 0, 0);
+      emit({
+        tick,
+        t: time,
+        type: "buff",
+        id: f.cfg.id,
+        name: f.cfg.passive.name,
+        stacks: s,
+        reach: f.reach,
+        spinSpeed: Number(f.spinSpeed.toFixed(2)),
+        bladeCount: f.bladeCount,
+        bodyScale: Number(f.bodyScale.toFixed(2)),
+        statLabel: f.statLabel,
+      });
+      return;
+    }
     if (f.ballSkillKind !== "slime_split") {
       const slope = f.ballSkillKind === "time_stop" ? 0.024 : 0.020;
       f.bodyScale = Math.min(1.34, 1.08 + f.rageStacks * slope);
@@ -2832,6 +2884,16 @@ function simulateSkillBall(cfgA: FighterConfig, cfgB: FighterConfig, seed: numbe
       f.x += f.vx * DT;
       f.y += f.vy * DT;
       f.facing = f.vx >= 0 ? 1 : -1;
+
+      if (f.ballSkillKind === "weapon_guest") {
+        // 武器客人：环绕武器按自身转速持续旋转，血滴子飞轮随时间成长
+        const overdrive = f.scaleKind === "multiweapon" || f.scaleKind === "blooddrop" ? 1 : time > 6 ? 1 + (time - 6) * 0.042 : 1;
+        f.weaponAngle += f.spinDir * f.spinSpeed * overdrive * DT;
+        if (f.scaleKind === "blooddrop") {
+          f.reach = Math.round(f.baseReach * (1 + 0.72 * Math.min(1, time / 16) + f.rageStacks * 0.02));
+          f.statLabel = computeSkillBallLabel(f, 0, 0, 0, 0);
+        }
+      }
 
       // 3. 墙壁镜面反弹与特殊弹墙技能触发
       const r = BALL_R * f.bodyScale + WALL_PAD;
@@ -4310,7 +4372,58 @@ function simulateSkillBall(cfgA: FighterConfig, cfgB: FighterConfig, seed: numbe
               }
             }
 
-            if (hitter.ballSkillKind === "rider_turbo") {
+            if (hitter.ballSkillKind === "weapon_guest") {
+              // 武器客人：按武器流派结算命中，伤害与进化全部走技能球统一 funnel
+              if (hitter.weaponKind === "blood_drop") {
+                evolveBall(hitter, tick);
+                const chance = clamp(0.16 + Math.min(1, time / 16) * 0.34 + hitter.rageStacks * 0.006, 0.14, 0.58);
+                if (rng() < chance) {
+                  const killDmg = target.hp + 1;
+                  target.invulnCd = Math.max(target.invulnCd, 0.9);
+                  emit({
+                    tick,
+                    t: time,
+                    type: "skill",
+                    id: hitter.cfg.id,
+                    target: target.cfg.id,
+                    name: hitter.cfg.active.name,
+                    x: Math.round(target.x),
+                    y: Math.round(target.y),
+                    fx: "bolt",
+                  });
+                  if (applyDamage(hitter, target, killDmg, tick, "一击秒杀")) break;
+                } else {
+                  emit({
+                    tick,
+                    t: time,
+                    type: "skillEffect",
+                    id: hitter.cfg.id,
+                    kind: "rage",
+                    name: "飞轮落空",
+                    x: Math.round(hitter.x),
+                    y: Math.round(hitter.y),
+                    stacks: hitter.rageStacks,
+                  });
+                }
+              } else {
+                evolveBall(hitter, tick);
+                // 跨模式平衡：武器客人伤害对齐技能球同量级（36+层数×3.6），并把节奏曲线改为 8.5s 后减速，确保对局能撑到 20s+
+                const rawBase = hitter.weaponKind === "hammer" ? 42 : hitter.weaponKind === "greatsword" ? 38 : hitter.weaponKind === "scythe" ? 44 : 36;
+                const weaponDmg = Math.round((rawBase + hitter.rageStacks * 3.4) * (time > 8.5 ? Math.max(0.78, 1 - (time - 8.5) * 0.022) : 1));
+                emit({
+                  tick,
+                  t: time,
+                  type: "skill",
+                  id: hitter.cfg.id,
+                  target: target.cfg.id,
+                  name: hitter.cfg.active.name,
+                  x: Math.round(target.x),
+                  y: Math.round(target.y),
+                  fx: hitter.weaponKind === "hammer" ? "whirl" : "bolt",
+                });
+                if (applyDamage(hitter, target, weaponDmg, tick, `武器斩击 -${weaponDmg}`)) break;
+              }
+            } else if (hitter.ballSkillKind === "rider_turbo") {
               evolveBall(hitter, tick);
               const ramDmg = Math.round(52 + hitter.rageStacks * 4.8);
               const [kx, ky] = normalize(target.x - hitter.x, target.y - hitter.y, effectiveSpeed(target, hitter) * 1.62);
