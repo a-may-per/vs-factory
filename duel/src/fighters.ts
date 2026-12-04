@@ -195,6 +195,118 @@ export const BLOOD_DROP: FighterConfig = {
   hookRule: "★ 飞轮越转越大 · 命中率飙升 · 咬住即斩 ★",
 };
 
+export const FISHING_MASTER: FighterConfig = {
+  id: "A",
+  name: "姜太公·甩钩王",
+  title: "一钩拖命",
+  maxHp: 1950,
+  speed: 368,
+  contactRange: 176,
+  color: "#ffd45e",
+  color2: "#6b4a12",
+  passiveKind: "rage",
+  passive: { name: "竿长暴涨", description: "每次命中鱼竿疯狂伸长，定身抛出的鱼钩咬住就持续甩动扣血" },
+  active: {
+    name: "太公垂钓",
+    cooldown: 0.32,
+    damage: 112,
+    rangeMul: 1,
+    fx: "bolt",
+    description: "定身甩出超高抛物线鱼钩，命中后持续甩动猎物扣血，落空则收杆",
+  },
+  style: "balanced",
+  weaponKind: "fishing_rod",
+  scaleKind: "reach",
+  baseReach: 196,
+  baseSpinSpeed: 6.2,
+  baseBlades: 1,
+  hookRule: "★ 定身甩钩 · 咬住狂甩扣血 · 空勾收杆 ★",
+};
+
+export const PAN_HERO: FighterConfig = {
+  id: "B",
+  name: "铁锅侠",
+  title: "滚油拍飞",
+  maxHp: 1600,
+  speed: 352,
+  contactRange: 160,
+  color: "#ff9a3c",
+  color2: "#6f3210",
+  passiveKind: "rage",
+  passive: { name: "直径暴涨", description: "每次拍击平底锅巨大化，锅面滚油让对手满地打滑" },
+  active: {
+    name: "铁锅盖脸",
+    cooldown: 0.38,
+    damage: 120,
+    rangeMul: 1,
+    fx: "whirl",
+    description: "巨型平底锅正面拍飞，落地溅出滚油减速圈",
+  },
+  style: "aggressive",
+  weaponKind: "frying_pan",
+  scaleKind: "titan",
+  baseReach: 172,
+  baseSpinSpeed: 6.6,
+  baseBlades: 1,
+  hookRule: "★ 锅面越拍越大 · 滚油满地打滑 ★",
+};
+
+export const RACKET_MANIAC: FighterConfig = {
+  id: "A",
+  name: "电蚊拍狂人",
+  title: "电链连锁",
+  maxHp: 1620,
+  speed: 382,
+  contactRange: 150,
+  color: "#63dcff",
+  color2: "#0d4c72",
+  passiveKind: "rage",
+  passive: { name: "电网扩张", description: "每次命中拍面网格扩张，电弧在对手身上持续跳跃" },
+  active: {
+    name: "十万伏特拍击",
+    cooldown: 0.26,
+    damage: 104,
+    rangeMul: 1,
+    fx: "whirl",
+    description: "电蚊拍高速连拍，命中后附带多段连锁电击",
+  },
+  style: "aggressive",
+  weaponKind: "electric_racket",
+  scaleKind: "spin",
+  baseReach: 158,
+  baseSpinSpeed: 8.4,
+  baseBlades: 1,
+  hookRule: "★ 电网越拍越密 · 连锁电击不停 ★",
+};
+
+export const INK_JUDGE: FighterConfig = {
+  id: "B",
+  name: "墨判官·画地为牢",
+  title: "一笔封城",
+  maxHp: 1780,
+  speed: 360,
+  contactRange: 160,
+  color: "#3ed6a6",
+  color2: "#0d3b3a",
+  passiveKind: "rage",
+  passive: { name: "墨域扩张", description: "每次圈禁成功牢圈半径暴涨，入圈者被墨链锁住并持续墨蚀" },
+  active: {
+    name: "画地为牢",
+    cooldown: 0.90,
+    damage: 110,
+    rangeMul: 1,
+    fx: "whirl",
+    description: "判官笔点地画出符文牢圈，踏入者被墨链锁住持续扣血，空圈留作陷阱",
+  },
+  style: "balanced",
+  weaponKind: "ink_brush",
+  scaleKind: "reach",
+  baseReach: 210,
+  baseSpinSpeed: 5.6,
+  baseBlades: 1,
+  hookRule: "★ 一笔圈地 · 入笼锁定 · 空圈成陷阱 ★",
+};
+
 // ====================================================================
 // 机制小球 / 抽象英雄技能模式 (Skill-Ball Mode: combatMode === "skillball")
 // 不靠环绕冷兵器拼刀，而是靠小球自身的物理动词（碰撞寄生吸附 / 吐丝结网 / 认真一拳 / 外放高音伴舞）交互博弈
@@ -754,6 +866,10 @@ export const ALL_FIGHTERS: FighterConfig[] = [
   BLOOD_REAPER,
   SHADOW_LORD,
   BLOOD_DROP,
+  FISHING_MASTER,
+  PAN_HERO,
+  RACKET_MANIAC,
+  INK_JUDGE,
 ];
 
 export interface DuelMatchupPreset {
@@ -1135,6 +1251,20 @@ export function findFighter(query: string): FighterConfig | undefined {
     gatling: SHADOW_LORD,
     blooddrop: BLOOD_DROP,
     blood_drop: BLOOD_DROP,
+    fishing: FISHING_MASTER,
+    fishing_rod: FISHING_MASTER,
+    fish: FISHING_MASTER,
+    hook: FISHING_MASTER,
+    pan: PAN_HERO,
+    frying_pan: PAN_HERO,
+    iron_pan: PAN_HERO,
+    racket: RACKET_MANIAC,
+    electric_racket: RACKET_MANIAC,
+    mosquito: RACKET_MANIAC,
+    ink: INK_JUDGE,
+    ink_brush: INK_JUDGE,
+    judge: INK_JUDGE,
+    seal: INK_JUDGE,
   };
   if (aliasMap[q]) return aliasMap[q];
   return ALL_FIGHTERS.find(

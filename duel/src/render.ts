@@ -10,8 +10,8 @@ import { encodeFrames } from "../../shared/render/encoder.ts";
 import { synthSfx, writeWav } from "../../shared/audio/sfx.ts";
 import { mixTracks, normalize } from "../../shared/audio/mixer.ts";
 import { generateBgm } from "../../shared/audio/bgm.ts";
-import { ARENA_W, ARENA_H } from "./sim.ts";
-import type { SimEvent, Side, WeaponKind, ScaleKind, CombatMode, BallSkillKind } from "./sim.ts";
+import { ARENA_W, ARENA_H, weaponMotionKind } from "./sim.ts";
+import type { SimEvent, Side, WeaponKind, ScaleKind, CombatMode, BallSkillKind, WeaponMotionPhase } from "./sim.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -92,6 +92,28 @@ interface FighterView {
   bloodDropPhase?: "orbit" | "launch" | "return" | "latched";
   bloodDropGrowth?: number;
   bloodDropChance?: number;
+  hookTimer?: number;
+  hookFrom?: Side | null;
+  hookShotPhase?: "idle" | "launch" | "latched" | "return" | "recover";
+  hookShotTimer?: number;
+  inkRingPhase?: "idle" | "draw" | "active" | "snap" | "recover";
+  inkRingTimer?: number;
+  inkRingX?: number;
+  inkRingY?: number;
+  inkRingRadius?: number;
+  inkRingVictim?: Side | null;
+  inkTrapTimer?: number;
+  inkTrapFrom?: Side | null;
+  inkTrapX?: number;
+  inkTrapY?: number;
+  inkTrapRadius?: number;
+  oilTimer?: number;
+  oilPower?: number;
+  shockTimer?: number;
+  shockTicks?: number;
+  motionPhase?: WeaponMotionPhase;
+  motionTimer?: number;
+  smashTimer?: number;
   statPulse: number; // 0..1 武器/技能进化徽章 Beat-Pop 缩放脉冲
   trail: TrailNode[];
 }
@@ -224,6 +246,17 @@ export async function renderDuel(
       bloodDropPhase: "orbit",
       bloodDropGrowth: 0,
       bloodDropChance: 0,
+      inkRingPhase: "idle",
+      inkRingTimer: 0,
+      inkRingX: 0,
+      inkRingY: 0,
+      inkRingRadius: 0,
+      inkRingVictim: null,
+      inkTrapTimer: 0,
+      inkTrapFrom: null,
+      inkTrapX: 0,
+      inkTrapY: 0,
+      inkTrapRadius: 0,
       statPulse: 0,
       trail: [],
     };
@@ -485,6 +518,14 @@ export async function renderDuel(
       | "webCutSpark"
       | "latchClamp"
       | "blooddropShot"
+      | "hookShot"
+      | "hookTug"
+      | "inkRing"
+      | "inkChain"
+      | "oilSplash"
+      | "shockArc"
+      | "panSlam"
+      | "shockBurst"
       | "killExplosion";
     side: Side;
     x: number;
@@ -923,6 +964,78 @@ export async function renderDuel(
         text: "",
         color: [90, 250, 165, 255],
       });
+    } else if (ev.type === "skillEffect" && ev.kind === "hook") {
+      fxList.push({
+        t0: ev.t,
+        kind: "hookTug",
+        side: ev.id,
+        x: ev.x,
+        y: ev.y,
+        tx: ev.tx,
+        ty: ev.ty,
+        text: "",
+        color: [255, 214, 92, 255],
+      });
+    } else if (ev.type === "skillEffect" && ev.kind === "ink") {
+      const isRing = ev.name === "落笔成牢" || ev.name === "空圈留印";
+      fxList.push({
+        t0: ev.t,
+        kind: isRing ? "inkRing" : "inkChain",
+        side: ev.id,
+        x: ev.x,
+        y: ev.y,
+        tx: ev.tx,
+        ty: ev.ty,
+        radius: isRing ? ev.stacks ?? 200 : 0,
+        text: ev.name === "墨蚀撕咬" ? "" : ev.name,
+        color: [62, 214, 166, 255],
+      });
+    } else if (ev.type === "skillEffect" && ev.kind === "oil") {
+      fxList.push({
+        t0: ev.t,
+        kind: "oilSplash",
+        side: ev.id,
+        x: ev.x,
+        y: ev.y,
+        text: "",
+        color: [255, 168, 58, 255],
+      });
+    } else if (ev.type === "skillEffect" && ev.kind === "shock") {
+      fxList.push({
+        t0: ev.t,
+        kind: "shockArc",
+        side: ev.id,
+        x: ev.x,
+        y: ev.y,
+        tx: ev.tx,
+        ty: ev.ty,
+        text: "",
+        color: [96, 226, 255, 255],
+      });
+    } else if (ev.type === "skillEffect" && ev.kind === "pan_slam") {
+      fxList.push({
+        t0: ev.t,
+        kind: "panSlam",
+        side: ev.id,
+        x: ev.x,
+        y: ev.y,
+        tx: ev.tx,
+        ty: ev.ty,
+        text: "",
+        color: [255, 196, 82, 255],
+      });
+    } else if (ev.type === "skillEffect" && ev.kind === "shock_burst") {
+      fxList.push({
+        t0: ev.t,
+        kind: "shockBurst",
+        side: ev.id,
+        x: ev.x,
+        y: ev.y,
+        tx: ev.tx,
+        ty: ev.ty,
+        text: "",
+        color: [96, 226, 255, 255],
+      });
     } else if (ev.type === "wallBounce") {
       if (byId.A.combatMode !== "skillball" && byId.B.combatMode !== "skillball") {
         const f = byId[ev.id];
@@ -1289,6 +1402,28 @@ export async function renderDuel(
       f.punchCharge = ev.punchCharge ?? 0;
       f.slowed = ev.slowed ?? false;
       f.frozen = ev.frozen ?? false;
+      f.hookTimer = ev.hookTimer ?? 0;
+      f.hookFrom = ev.hookFrom ?? null;
+      f.hookShotPhase = ev.hookShotPhase ?? "idle";
+      f.hookShotTimer = ev.hookShotTimer ?? 0;
+      f.inkRingPhase = ev.inkRingPhase ?? "idle";
+      f.inkRingTimer = ev.inkRingTimer ?? 0;
+      f.inkRingX = ev.inkRingX ?? 0;
+      f.inkRingY = ev.inkRingY ?? 0;
+      f.inkRingRadius = ev.inkRingRadius ?? 0;
+      f.inkRingVictim = ev.inkRingVictim ?? null;
+      f.inkTrapTimer = ev.inkTrapTimer ?? 0;
+      f.inkTrapFrom = ev.inkTrapFrom ?? null;
+      f.inkTrapX = ev.inkTrapX ?? 0;
+      f.inkTrapY = ev.inkTrapY ?? 0;
+      f.inkTrapRadius = ev.inkTrapRadius ?? 0;
+      f.oilTimer = ev.oilTimer ?? 0;
+      f.oilPower = ev.oilPower ?? 0;
+      f.shockTimer = ev.shockTimer ?? 0;
+      f.shockTicks = ev.shockTicks ?? 0;
+      f.motionPhase = ev.motionPhase ?? "idle";
+      f.motionTimer = ev.motionTimer ?? 0;
+      f.smashTimer = ev.smashTimer ?? 0;
       f.vx = ev.vx ?? dx * 10;
       f.vy = ev.vy ?? dy * 10;
       if (f.ballSkillKind === "time_stop") {
@@ -1364,6 +1499,24 @@ export async function renderDuel(
         growth: ev.growth,
         hit: ev.hit,
         text: ev.hit ? "锁喉命中" : "飞轮落空",
+        color: [r, g, b, 255],
+      });
+    } else if (ev.type === "hookShot") {
+      const [r, g, b] = hex(byId[ev.id].color);
+      fxList.push({
+        t0: ev.t,
+        kind: "hookShot",
+        side: ev.id,
+        x: ev.x,
+        y: ev.y,
+        tx: ev.tx,
+        ty: ev.ty,
+        flight: ev.flight,
+        returnDuration: ev.returnDuration,
+        reach: ev.reach,
+        growth: ev.charge,
+        hit: ev.hit,
+        text: ev.hit ? "咬钩甩动" : "空勾收杆",
         color: [r, g, b, 255],
       });
     } else if (ev.type === "cloneSync") {
@@ -1602,19 +1755,161 @@ export async function renderDuel(
         }
       }
 
-      // 武器挥砍扇形残影弧（多刃风扇的拖尾拉满到相邻刃间距，连成顺滑涡轮风环）
-      const maxSpan = v.scaleKind === "multiweapon"
-        ? Math.min(1.0, ((Math.PI * 2) / Math.max(3, v.bladeCount)) * 0.98)
-        : 1.08;
-      const sweepSpan = v.scaleKind === "multiweapon"
-        ? maxSpan
-        : clamp(0.36 + (spinRatio - 1) * 0.24 + (v.weaponKind === "greatsword" ? v.rageStacks * 0.03 : 0), 0.16, maxSpan);
-      const arcStart = dirSign > 0 ? ang - sweepSpan : ang;
-      const arcEnd = dirSign > 0 ? ang : ang + sweepSpan;
-      fb.drawArc(sx, sy, outerR * 0.88, Math.round((v.scaleKind === "multiweapon" ? 14 : 24) * cam.zoom), arcStart, arcEnd, [r, g, b, 96]);
-      fb.drawArc(sx, sy, outerR * 0.96, Math.round((v.scaleKind === "multiweapon" ? 7 : 10) * cam.zoom), arcStart, arcEnd, [255, 246, 215, 148]);
+      // 环绕武器才画涡轮扫尾弧；鱼竿/平底锅/电蚊拍用自身动作残影，不再有圆形轨道
+      if (weaponMotionKind(v.weaponKind) === "orbit") {
+        const maxSpan = v.scaleKind === "multiweapon"
+          ? Math.min(1.0, ((Math.PI * 2) / Math.max(3, v.bladeCount)) * 0.98)
+          : 1.08;
+        const sweepSpan = v.scaleKind === "multiweapon"
+          ? maxSpan
+          : clamp(0.36 + (spinRatio - 1) * 0.24 + (v.weaponKind === "greatsword" ? v.rageStacks * 0.03 : 0), 0.16, maxSpan);
+        const arcStart = dirSign > 0 ? ang - sweepSpan : ang;
+        const arcEnd = dirSign > 0 ? ang : ang + sweepSpan;
+        fb.drawArc(sx, sy, outerR * 0.88, Math.round((v.scaleKind === "multiweapon" ? 14 : 24) * cam.zoom), arcStart, arcEnd, [r, g, b, 96]);
+        fb.drawArc(sx, sy, outerR * 0.96, Math.round((v.scaleKind === "multiweapon" ? 7 : 10) * cam.zoom), arcStart, arcEnd, [255, 246, 215, 148]);
+      }
 
-      if (v.weaponKind === "greatsword") {
+      if (v.weaponKind === "ink_brush") {
+        // 墨判官·画地为牢：判官朱笔，点地成圈时笔尖扫出青金墨痕
+        const inkPhase = v.inkRingPhase ?? "idle";
+        const tremor = inkPhase === "snap" ? Math.sin(tNow * 26) * 5 * cam.zoom : 0;
+        const brushLen = Math.round(outerR * 0.94);
+        const bx = sx + cos * brushLen + tremor;
+        const by = sy + sin * brushLen - tremor * 0.6;
+        if (inkPhase === "draw") {
+          for (let g = 1; g <= 3; g++) {
+            fb.drawArc(
+              sx,
+              sy,
+              Math.round(outerR * (0.62 + g * 0.11)),
+              Math.max(3, Math.round((8 - g * 2) * cam.zoom)),
+              ang - dirSign * (0.5 + g * 0.3),
+              ang + dirSign * (0.2 + g * 0.2),
+              [62, 214, 166, 120 - g * 24],
+            );
+          }
+        }
+        fb.drawLine(hx, hy, bx, by, Math.max(7, Math.round(14 * cam.zoom)), [16, 34, 32, 255]);
+        fb.drawLine(hx, hy, bx, by, Math.max(3, Math.round(6 * cam.zoom)), [196, 168, 92, 255]);
+        const headR = Math.round((24 + Math.min(20, v.rageStacks * 2.2)) * cam.zoom);
+        fb.fillRotatedEllipse(bx, by, Math.round(headR * 1.20), Math.round(headR * 0.88), ang, [20, 28, 30, 255]);
+        fb.strokeRing(bx, by, headR, Math.max(4, Math.round(7 * cam.zoom)), [196, 168, 92, 255]);
+        for (let bristle = -3; bristle <= 3; bristle++) {
+          const off = (bristle / 3) * headR * 0.72;
+          const px = bx - sin * off;
+          const py = by + cos * off;
+          const len = Math.round((18 + Math.abs(bristle) * 3) * cam.zoom);
+          fb.drawLine(px, py, px + cos * len, py + sin * len, Math.max(2, Math.round(4 * cam.zoom)), bristle % 2 === 0 ? [236, 226, 198, 235] : [62, 214, 166, 225]);
+        }
+        fb.drawGlowCircle(bx, by, Math.round(headR * 1.7), [62, 214, 166, inkPhase === "snap" ? 185 : 120]);
+      } else if (v.weaponKind === "fishing_rod") {
+        // 姜太公·甩钩王：弯曲竹竿 + 下垂鱼线 + 鱼钩，竿长随层数暴涨
+        const hookPhase = v.hookShotPhase ?? "idle";
+        const hookT = v.hookShotTimer ?? 0;
+        const phaseBend =
+          hookPhase === "launch"
+            ? dirSign * (12 + 26 * clamp(1 - hookT / 0.34, 0, 1)) * cam.zoom
+            : hookPhase === "latched"
+              ? dirSign * (10 + 20 * Math.sin(tNow * 19)) * cam.zoom
+              : hookPhase === "return"
+                ? -dirSign * 18 * cam.zoom
+                : 0;
+        const bend = Math.sin(tNow * 7 + ang) * 12 * cam.zoom + phaseBend;
+        // 前甩瞬间留下三道竿影，让"甩"这件事看得见
+        if (hookPhase === "launch") {
+          for (let g = 1; g <= 3; g++) {
+            const ga = ang - dirSign * 0.22 * g;
+            fb.drawLine(
+              hx,
+              hy,
+              sx + Math.cos(ga) * outerR,
+              sy + Math.sin(ga) * outerR,
+              Math.max(2, Math.round((7 - g) * cam.zoom)),
+              [255, 228, 132, 118 - g * 26],
+            );
+          }
+        }
+        const px = -sin * bend;
+        const py = cos * bend;
+        for (let seg = 0; seg < 6; seg++) {
+          const p0 = seg / 6;
+          const p1 = (seg + 1) / 6;
+          const ax = hx + (tx - hx) * p0 + px * Math.sin(p0 * Math.PI);
+          const ay = hy + (ty - hy) * p0 + py * Math.sin(p0 * Math.PI);
+          const bx = hx + (tx - hx) * p1 + px * Math.sin(p1 * Math.PI);
+          const by = hy + (ty - hy) * p1 + py * Math.sin(p1 * Math.PI);
+          fb.drawLine(ax, ay, bx, by, Math.max(3, Math.round((9 - seg) * cam.zoom)), seg % 2 === 0 ? [150, 104, 48, 255] : [214, 166, 82, 255]);
+        }
+        const casting = hookPhase !== "idle" || v.motionPhase === "strike" || v.motionPhase === "recover";
+        const hookDist = casting ? 58 * cam.zoom + v.rageStacks * 3 * cam.zoom : 16 * cam.zoom;
+        const hkx = sx + cos * (outerR + hookDist);
+        const hky = sy + sin * (outerR + hookDist);
+        const lineAlpha = casting ? 220 : 96;
+        const sag = Math.sin(tNow * 5) * (casting ? 26 : 8) * cam.zoom;
+        let lx = tx;
+        let ly = ty;
+        for (let i = 1; i <= 6; i++) {
+          const p = i / 6;
+          const qx = tx + (hkx - tx) * p;
+          const qy = ty + (hky - ty) * p + Math.sin(p * Math.PI) * sag;
+          fb.drawLine(lx, ly, qx, qy, Math.max(2, Math.round(2 * cam.zoom)), [255, 242, 196, lineAlpha]);
+          lx = qx;
+          ly = qy;
+        }
+        fb.drawArc(hkx, hky, Math.round(13 * cam.zoom), Math.max(3, Math.round(4 * cam.zoom)), -0.6, 2.4, [255, 226, 132, lineAlpha]);
+        if (casting) fb.drawGlowCircle(hkx, hky, Math.round(18 * cam.zoom), [255, 214, 92, 180]);
+      } else if (v.weaponKind === "frying_pan") {
+        // 铁锅侠：短柄巨型平底锅（锅面直径翻倍、可见锅柄减半）+ 煎蛋锅面 + 油光高光，挥拍阶段才出现扇形锅影
+        if (v.motionPhase === "windup" || v.motionPhase === "strike") {
+          const sweepAlpha = v.motionPhase === "strike" ? 150 : 72;
+          fb.drawArc(sx, sy, Math.round(outerR * 0.74), Math.round(26 * cam.zoom), ang - dirSign * 1.35, ang + dirSign * 0.18, [255, 196, 82, sweepAlpha]);
+          fb.drawArc(sx, sy, Math.round(outerR * 0.84), Math.round(12 * cam.zoom), ang - dirSign * 1.28, ang + dirSign * 0.14, [255, 248, 198, sweepAlpha]);
+        }
+        // 用旧锅面半径还原原可见柄长，再按「直径 x2 / 柄长 x0.5」重新定位锅沿与锅心
+        const basePanR = Math.round((38 + Math.min(44, v.rageStacks * 4.6)) * cam.zoom);
+        const panR = basePanR * 2;
+        const oldVisibleHandle = outerR - innerR - basePanR * 1.52;
+        const handleLen = Math.max(10 * cam.zoom, oldVisibleHandle * 0.5);
+        const panX = hx + cos * (handleLen + panR);
+        const panY = hy + sin * (handleLen + panR);
+        const handleX = panX - cos * panR * 0.94;
+        const handleY = panY - sin * panR * 0.94;
+        fb.drawLine(hx, hy, handleX, handleY, Math.max(8, Math.round(16 * cam.zoom)), [72, 44, 28, 255]);
+        fb.drawLine(hx, hy, handleX, handleY, Math.max(4, Math.round(8 * cam.zoom)), [176, 126, 72, 255]);
+        fb.fillRotatedEllipse(panX, panY, panR, Math.round(panR * 0.82), ang, [18, 16, 18, 255]);
+        fb.strokeRing(panX, panY, panR, Math.max(6, Math.round(12 * cam.zoom)), [92, 88, 96, 255]);
+        fb.fillRotatedEllipse(panX, panY, Math.round(panR * 0.74), Math.round(panR * 0.60), ang, [255, 246, 214, 245]);
+        fb.fillCircle(panX - cos * panR * 0.14, panY - sin * panR * 0.14, Math.round(panR * 0.30), [255, 188, 42, 255]);
+        fb.drawArc(panX, panY, Math.round(panR * 0.88), Math.max(4, Math.round(6 * cam.zoom)), ang - 0.9, ang + 0.5, [255, 226, 148, 220]);
+        fb.drawGlowCircle(panX, panY, Math.round(panR * 1.46), [255, 168, 58, 125]);
+      } else if (v.weaponKind === "electric_racket") {
+        // 电蚊拍狂人：网格拍面 + 多重电弧，前刺阶段拉出电光枪尖轨迹
+        if (v.motionPhase === "strike") {
+          const jx = sx + cos * (outerR + 40 * cam.zoom);
+          const jy = sy + sin * (outerR + 40 * cam.zoom);
+          fb.drawLine(sx + cos * innerR, sy + sin * innerR, jx, jy, Math.max(5, Math.round(9 * cam.zoom)), [96, 226, 255, 195]);
+          fb.drawGlowCircle(jx, jy, Math.round(30 * cam.zoom), [236, 255, 255, 205]);
+        }
+        const headR = Math.round((34 + Math.min(34, v.rageStacks * 3.6)) * cam.zoom);
+        const headX = sx + cos * (outerR - headR * 0.55);
+        const headY = sy + sin * (outerR - headR * 0.55);
+        fb.drawLine(hx, hy, headX, headY, Math.max(7, Math.round(14 * cam.zoom)), [32, 62, 88, 255]);
+        fb.drawLine(hx, hy, headX, headY, Math.max(3, Math.round(6 * cam.zoom)), [96, 226, 255, 255]);
+        fb.strokeRing(headX, headY, headR, Math.max(6, Math.round(10 * cam.zoom)), [52, 104, 148, 255]);
+        fb.strokeRing(headX, headY, Math.round(headR * 0.92), 2, [120, 236, 255, 235]);
+        const perpX = -sin;
+        const perpY = cos;
+        for (let g = -2; g <= 2; g++) {
+          const off = (g * headR) / 3;
+          fb.drawLine(headX + perpX * off - cos * headR * 0.86, headY + perpY * off - sin * headR * 0.86, headX + perpX * off + cos * headR * 0.86, headY + perpY * off + sin * headR * 0.86, 3, [176, 246, 255, 225]);
+          fb.drawLine(headX + cos * off - perpX * headR * 0.86, headY + sin * off - perpY * headR * 0.86, headX + cos * off + perpX * headR * 0.86, headY + sin * off + perpY * headR * 0.86, 3, [176, 246, 255, 225]);
+        }
+        for (let a = 0; a < 4; a++) {
+          const ta = tNow * 12 + a * 1.6;
+          fb.drawArc(headX, headY, headR + 10 * cam.zoom, Math.max(3, Math.round(4 * cam.zoom)), ta, ta + 0.68, [236, 255, 255, 245]);
+        }
+        fb.drawGlowCircle(headX, headY, Math.round(headR * 1.45), [96, 226, 255, 165]);
+      } else if (v.weaponKind === "greatsword") {
         // 四十米大刀：霸气龙牙宽刃巨剑 + 暗黑血槽 + 鎏金剑脊 + 宽翼十字护手（随层数一路暴涨横扫半屏！）
         const w = Math.round((28 + Math.min(16, v.rageStacks * 1.8)) * cam.zoom);
         fb.fillRotatedRect(mx, my, bladeLen, w + 10, ang, [28, 10, 18, 245]);
@@ -2963,6 +3258,65 @@ export async function renderDuel(
     const a255 = Math.round(255 * alpha);
     const dir = facing >= 0 ? 1 : -1;
 
+    if (weaponKind === "ink_brush") {
+      // 墨判官·画地为牢：乌纱判冠 + 青铜面甲 + 朱砂判印双瞳
+      fb.fillCircle(sx, sy, Math.round(orbR * 0.80), [16, 34, 32, a255]);
+      fb.fillRoundRect(sx - orbR * 0.56, sy - orbR * 0.62, orbR * 1.12, orbR * 0.30, 8, [12, 20, 22, a255]);
+      fb.fillRoundRect(sx - orbR * 0.30, sy - orbR * 0.78, orbR * 0.60, orbR * 0.28, 7, [24, 42, 38, a255]);
+      fb.fillCircle(sx, sy - orbR * 0.64, Math.round(orbR * 0.10), [255, 92, 62, a255]);
+      for (const es of [-1, 1]) {
+        const ex = sx + es * orbR * 0.26 + dir * 3;
+        const ey = sy - orbR * 0.02;
+        fb.fillRotatedEllipse(ex, ey, Math.round(orbR * 0.20), Math.round(orbR * 0.09), es * 0.22, [62, 214, 166, a255]);
+        fb.fillCircle(ex + dir * 2, ey, Math.max(3, Math.round(orbR * 0.055)), [255, 232, 168, a255]);
+      }
+      fb.fillRoundRect(sx - orbR * 0.26, sy + orbR * 0.26, orbR * 0.52, orbR * 0.14, 4, [188, 42, 38, a255]);
+      fb.drawArc(sx, sy + orbR * 0.12, Math.round(orbR * 0.30), 3, 0.2, Math.PI - 0.2, [196, 168, 92, a255]);
+      return;
+    }
+    if (weaponKind === "fishing_rod") {
+      // 姜太公·甩钩王：斗笠 + 鱼线徽记 + 眯眼老钓手
+      fb.fillCircle(sx, sy, Math.round(orbR * 0.80), [24, 34, 30, a255]);
+      fb.fillRotatedEllipse(sx, sy - orbR * 0.40, Math.round(orbR * 0.92), Math.round(orbR * 0.18), 0, [206, 172, 92, a255]);
+      fb.fillRotatedEllipse(sx, sy - orbR * 0.56, Math.round(orbR * 0.46), Math.round(orbR * 0.32), 0, [232, 202, 116, a255]);
+      fb.drawLine(sx - orbR * 0.62, sy + orbR * 0.12, sx + orbR * 0.58, sy - orbR * 0.30, Math.max(4, Math.round(6 * orbR / 52)), [164, 112, 52, a255]);
+      for (const es of [-1, 1]) {
+        const ex = sx + es * orbR * 0.25 + dir * 3;
+        const ey = sy - orbR * 0.02;
+        fb.drawLine(ex - orbR * 0.12, ey, ex + orbR * 0.12, ey - orbR * 0.05, Math.max(3, Math.round(4 * orbR / 52)), [255, 236, 178, a255]);
+      }
+      fb.drawArc(sx + dir * 4, sy + orbR * 0.24, Math.round(orbR * 0.22), 3, 0.2, Math.PI - 0.2, [255, 226, 178, a255]);
+      return;
+    }
+    if (weaponKind === "frying_pan") {
+      // 铁锅侠：厨师白巾 + 煎蛋锅徽 + 油光满脸
+      fb.fillCircle(sx, sy, Math.round(orbR * 0.80), [42, 30, 22, a255]);
+      fb.fillRoundRect(sx - orbR * 0.60, sy - orbR * 0.54, orbR * 1.20, orbR * 0.28, 8, [246, 244, 232, a255]);
+      fb.fillCircle(sx, sy - orbR * 0.14, Math.round(orbR * 0.34), [28, 24, 24, a255]);
+      fb.fillRotatedEllipse(sx, sy - orbR * 0.14, Math.round(orbR * 0.26), Math.round(orbR * 0.20), 0, [255, 246, 214, a255]);
+      fb.fillCircle(sx - dir * orbR * 0.04, sy - orbR * 0.16, Math.round(orbR * 0.12), [255, 188, 42, a255]);
+      for (const es of [-1, 1]) {
+        fb.fillCircle(sx + es * orbR * 0.28 + dir * 3, sy + orbR * 0.08, Math.round(orbR * 0.08), [255, 226, 160, a255]);
+      }
+      fb.drawArc(sx + dir * 3, sy + orbR * 0.30, Math.round(orbR * 0.20), 3, 0.15, Math.PI - 0.15, [255, 210, 148, a255]);
+      return;
+    }
+    if (weaponKind === "electric_racket") {
+      // 电蚊拍狂人：电光护目镜 + 网格徽章 + 蓝色电弧胡茬
+      fb.fillCircle(sx, sy, Math.round(orbR * 0.80), [18, 28, 44, a255]);
+      fb.fillRoundRect(sx - orbR * 0.60, sy - orbR * 0.48, orbR * 1.20, orbR * 0.24, 7, [48, 96, 140, a255]);
+      for (const es of [-1, 1]) {
+        const ex = sx + es * orbR * 0.28 + dir * 3;
+        const ey = sy - orbR * 0.04;
+        fb.fillCircle(ex, ey, Math.round(orbR * 0.15), [96, 226, 255, a255]);
+        fb.drawLine(ex - orbR * 0.16, ey - orbR * 0.12, ex + orbR * 0.16, ey + orbR * 0.10, 3, [236, 255, 255, a255]);
+      }
+      fb.strokeRing(sx, sy + orbR * 0.24, Math.round(orbR * 0.20), 3, [96, 226, 255, a255]);
+      fb.drawLine(sx - orbR * 0.14, sy + orbR * 0.24, sx + orbR * 0.14, sy + orbR * 0.24, 2, [236, 255, 255, a255]);
+      fb.drawArc(sx + dir * 4, sy + orbR * 0.34, Math.round(orbR * 0.16), 3, 0.1, Math.PI - 0.1, [180, 246, 255, a255]);
+      return;
+    }
+
     if (weaponKind === "greatsword") {
       // 四十米大刀：玄铁武士底盘 + 猩红钵卷战巾（镶黄金剑徽）+ 凌厉金芒剑客双眼 + 狂傲战意嘴角
       fb.fillCircle(sx, sy, Math.round(orbR * 0.80), [36, 16, 26, a255]);
@@ -3830,9 +4184,57 @@ export async function renderDuel(
     visX[v.id] += (v.x - visX[v.id]) * 0.48;
     visY[v.id] += (v.y - visY[v.id]) * 0.48;
 
+    // 墨判官地面牢圈：落笔瞬间扩圈，空圈持续守株，锁住目标时升起墨链牢笼
+    const inkPhase = v.inkRingPhase ?? "idle";
+    if (v.weaponKind === "ink_brush" && inkPhase !== "idle") {
+      const [cx, cy] = worldToScreen(v.inkRingX ?? v.x, v.inkRingY ?? v.y, cam, shx, shy);
+      const ringR = Math.max(12, Math.round((v.inkRingRadius ?? v.reach) * SCALE_X * cam.zoom));
+      const ringAlpha = inkPhase === "draw" ? 245 : inkPhase === "active" ? 165 : inkPhase === "snap" ? 225 : 80;
+      const pulse = inkPhase === "snap" ? Math.sin(tNow * 17) * 4 * cam.zoom : 0;
+      fb.drawGlowCircle(cx, cy, ringR + Math.round(18 * cam.zoom), [24, 176, 136, Math.round(ringAlpha * 0.20)]);
+      fb.strokeRing(cx, cy, Math.round(ringR + pulse), Math.max(3, Math.round(5 * cam.zoom)), [62, 214, 166, ringAlpha]);
+      fb.strokeRing(cx, cy, Math.round(ringR * 0.84), Math.max(2, Math.round(3 * cam.zoom)), [196, 168, 92, Math.round(ringAlpha * 0.72)]);
+      fb.strokeRing(cx, cy, Math.round(ringR * 0.18), Math.max(2, Math.round(3 * cam.zoom)), [236, 92, 62, Math.round(ringAlpha * 0.9)]);
+      for (let rune = 0; rune < 18; rune++) {
+        const ta = (rune * Math.PI * 2) / 18 + tNow * (inkPhase === "draw" ? 1.6 : 0.28);
+        const rr = ringR * (rune % 3 === 0 ? 0.94 : 0.78);
+        fb.fillRotatedRect(
+          Math.round(cx + Math.cos(ta) * rr),
+          Math.round(cy + Math.sin(ta) * rr),
+          Math.max(4, Math.round(11 * cam.zoom)),
+          Math.max(3, Math.round(5 * cam.zoom)),
+          ta,
+          rune % 3 === 0 ? [236, 92, 62, ringAlpha] : [196, 168, 92, Math.round(ringAlpha * 0.85)],
+        );
+      }
+      if (v.inkRingVictim && byId[v.inkRingVictim]) {
+        const victim = v.inkRingVictim;
+        const [tx, ty] = worldToScreen(visX[victim], visY[victim], cam, shx, shy);
+        for (let chain = 0; chain < 8; chain++) {
+          const ta = (chain * Math.PI * 2) / 8 + tNow * 0.42;
+          let px = Math.round(cx + Math.cos(ta) * ringR * 0.92);
+          let py = Math.round(cy + Math.sin(ta) * ringR * 0.92);
+          for (let seg = 1; seg <= 5; seg++) {
+            const p = seg / 5;
+            const jitter = Math.sin(tNow * 21 + chain * 1.7 + seg * 2.1) * 10 * cam.zoom * (1 - p * 0.5);
+            const qx = Math.round(cx + (tx - cx) * p + Math.cos(ta + Math.PI / 2) * jitter);
+            const qy = Math.round(cy + (ty - cy) * p + Math.sin(ta + Math.PI / 2) * jitter);
+            fb.drawLine(px, py, qx, qy, Math.max(2, Math.round((5 - seg * 0.5) * cam.zoom)), seg % 2 === 0 ? [236, 92, 62, 225] : [62, 214, 166, 235]);
+            px = qx;
+            py = qy;
+          }
+        }
+      }
+    }
+
     const [baseSx, baseSy] = worldToScreen(visX[v.id], visY[v.id], cam, shx, shy);
-    const sx = baseSx + localShakeX;
-    const sy = baseSy + localShakeY;
+    // 被钩/被墨链锁住的猎物：高频左右甩动，和鱼线/墨链特效保持同一节奏
+    const isHookedTarget = (v.hookTimer ?? 0) > 0 && Boolean(v.hookFrom);
+    const isInkTrapped = (v.inkTrapTimer ?? 0) > 0 && Boolean(v.inkTrapFrom);
+    const hookJitterX = isHookedTarget ? Math.round(Math.sin(tNow * 27) * 7 * cam.zoom) : isInkTrapped ? Math.round(Math.sin(tNow * 19) * 8 * cam.zoom) : 0;
+    const hookJitterY = isHookedTarget ? Math.round(Math.cos(tNow * 23) * 5 * cam.zoom) : isInkTrapped ? Math.round(Math.cos(tNow * 16) * 6 * cam.zoom) : 0;
+    const sx = baseSx + localShakeX + hookJitterX;
+    const sy = baseSy + localShakeY + hookJitterY;
     const [r, g, b] = hex(v.color);
     const [r2, g2, b2] = hex(v.color2);
     const sheet = sheets[v.id];
@@ -3866,6 +4268,61 @@ export async function renderDuel(
       }
     }
 
+    // 鱼竿拉扯中：鱼线必须从竿尖出，而不是从球体中心出
+    if ((v.hookTimer ?? 0) > 0 && v.hookFrom) {
+      const source = byId[v.hookFrom];
+      const tipR = source.reach * 0.92;
+      const [hx, hy] = worldToScreen(
+        visX[v.hookFrom] + Math.cos(source.weaponAngle) * tipR,
+        visY[v.hookFrom] + Math.sin(source.weaponAngle) * tipR,
+        cam,
+        shx,
+        shy,
+      );
+      const sag = Math.sin((v.hookTimer ?? 0) * 9) * 34 * cam.zoom;
+      const mx = (hx + sx) / 2;
+      const my = (hy + sy) / 2 + sag;
+      let lx = hx;
+      let ly = hy;
+      for (let i = 1; i <= 8; i++) {
+        const p = i / 8;
+        const qx = (1 - p) * (1 - p) * hx + 2 * (1 - p) * p * mx + p * p * sx;
+        const qy = (1 - p) * (1 - p) * hy + 2 * (1 - p) * p * my + p * p * sy;
+        fb.drawLine(lx, ly, qx, qy, Math.max(2, Math.round(3 * cam.zoom)), [255, 226, 132, 210]);
+        lx = qx;
+        ly = qy;
+      }
+      fb.drawArc(sx, sy, Math.round(18 * cam.zoom), 4, 0.4, 2.8, [255, 246, 198, 235]);
+      const [srcR, srcG, srcB] = hex(source.color);
+      fb.fillCircle(hx, hy, Math.max(5, Math.round(8 * cam.zoom)), [srcR, srcG, srcB, 220]);
+    }
+
+    // 入圈猎物：朱砂锁链扣 + 青金牢笼弧，和地面牢圈同步抖动
+    if (isInkTrapped) {
+      const shackleR = Math.round(58 * cam.zoom);
+      for (let ring = 0; ring < 3; ring++) {
+        const ta = tNow * (ring % 2 === 0 ? 5.2 : -4.4) + ring * 2.1;
+        fb.drawArc(
+          sx,
+          sy,
+          Math.round(shackleR * (0.72 + ring * 0.18)),
+          Math.max(3, Math.round(5 * cam.zoom)),
+          ta,
+          ta + 1.5,
+          ring === 1 ? [236, 92, 62, 235] : [62, 214, 166, 225],
+        );
+      }
+      for (let spike = 0; spike < 6; spike++) {
+        const ta = (spike * Math.PI) / 3 + tNow * 3;
+        fb.fillCircle(
+          Math.round(sx + Math.cos(ta) * shackleR),
+          Math.round(sy + Math.sin(ta) * shackleR),
+          Math.max(3, Math.round(5 * cam.zoom)),
+          [236, 92, 62, 225],
+        );
+      }
+    }
+
     // 2. 绘制环绕实体武器 (weapon 模式) 或 机制小球专属特征 (skillball 模式)
     if (v.combatMode === "skillball") {
       drawSkillBallFeatures(fb, v, sx, sy, cam, tNow, shx, shy);
@@ -3877,6 +4334,28 @@ export async function renderDuel(
     const evoPop = v.statPulse > 0.02 ? 1 + Math.sin(v.statPulse * Math.PI) * 0.11 : 1;
     const orbR = Math.round(52 * v.bodyScale * evoPop * cam.zoom);
     const isHit = v.hitFlash > 0;
+
+    if ((v.oilTimer ?? 0) > 0) {
+      const oilR = Math.round(orbR * (0.92 + (v.oilPower ?? 0.8) * 0.62));
+      const oilAlpha = Math.round(90 + 110 * clamp(v.oilTimer ?? 0, 0, 1));
+      fb.drawGlowCircle(sx, sy + orbR * 0.72, oilR, [255, 168, 58, Math.round(oilAlpha * 0.42)]);
+      fb.fillRotatedEllipse(sx, sy + orbR * 0.72, oilR, Math.round(20 * cam.zoom), 0, [172, 92, 18, oilAlpha]);
+      fb.strokeRing(sx, sy + orbR * 0.72, oilR, Math.max(3, Math.round(5 * cam.zoom)), [255, 216, 112, oilAlpha]);
+      for (let i = 0; i < 6; i++) {
+        const ta = i * 1.05 + tNow * 3;
+        fb.fillCircle(sx + Math.cos(ta) * oilR * 0.72, sy + orbR * 0.72 + Math.sin(ta) * 12 * cam.zoom, Math.max(2, Math.round(4 * cam.zoom)), [255, 236, 158, oilAlpha]);
+      }
+    }
+    if ((v.shockTimer ?? 0) > 0) {
+      const arcR = Math.round(orbR * 1.28);
+      const shocks = Math.max(2, v.shockTicks ?? 2);
+      for (let i = 0; i < shocks; i++) {
+        const ta = i * 1.7 + tNow * 9;
+        fb.drawArc(sx, sy, arcR, Math.max(2, Math.round(4 * cam.zoom)), ta, ta + 0.72, [96, 226, 255, 210]);
+        fb.drawLine(sx + Math.cos(ta) * arcR, sy + Math.sin(ta) * arcR, sx + Math.cos(ta + 0.2) * (arcR + 12), sy + Math.sin(ta + 0.2) * (arcR + 12), 3, [236, 255, 255, 220]);
+      }
+    }
+
     fb.fillRotatedEllipse(sx, sy + orbR * 0.72, orbR * 0.92, Math.round(18 * cam.zoom), 0, [0, 0, 0, 145]);
 
     if (v.statPulse > 0.04 && v.alive) {
@@ -3904,6 +4383,16 @@ export async function renderDuel(
     // 刚体物理形变：受击果冻回弹挤压 / 弹墙瞬间扁平挤压 (Wall Squash) / 超高速击飞流线拉伸 (Velocity Stretch)
     const speedMag = Math.hypot(v.vx, v.vy);
     const moveAng = Math.atan2(v.vy, v.vx);
+    if ((v.smashTimer ?? 0) > 0 && speedMag > 500) {
+      const flight = clamp((v.smashTimer ?? 0) / 0.52, 0, 1);
+      for (let i = 0; i < 7; i++) {
+        const back = (22 + i * 17) * flight * cam.zoom;
+        const perp = (i % 2 === 0 ? 1 : -1) * (8 + i * 2.4) * flight * cam.zoom;
+        const bx = sx - Math.cos(moveAng) * back - Math.sin(moveAng) * perp;
+        const by = sy - Math.sin(moveAng) * back + Math.cos(moveAng) * perp;
+        fb.drawLine(bx, by, bx - Math.cos(moveAng) * 34 * cam.zoom, by - Math.sin(moveAng) * 34 * cam.zoom, Math.max(3, Math.round(6 * flight * cam.zoom)), i % 2 === 0 ? [255, 236, 158, Math.round(225 * flight)] : [255, 174, 58, Math.round(195 * flight)]);
+      }
+    }
     if (v.wallSquashT > 0) {
       const sq = v.wallSquashT / 0.14;
       const rx = Math.round(orbR * (1 + 0.24 * sq));
@@ -3915,7 +4404,7 @@ export async function renderDuel(
       const ry = Math.round(orbR * (1 - 0.12 * hq));
       fb.fillRotatedEllipse(sx, sy, rx + 4, ry + 4, moveAng + Math.PI * 0.5, [255, 248, 210, Math.round(170 * hq)]);
     } else if (speedMag > 620 && !v.latchedTo) {
-      const stretch = clamp((speedMag - 620) / 550, 0.08, 0.32);
+      const stretch = clamp((speedMag - 620) / 550, 0.08, 0.32) + ((v.smashTimer ?? 0) > 0 ? 0.18 : 0);
       const rx = Math.round(orbR * (1 + stretch));
       const ry = Math.round(orbR * (1 - stretch * 0.55));
       fb.fillRotatedEllipse(sx, sy, rx + 5, ry + 5, moveAng, [r, g, b, 175]);
@@ -4475,6 +4964,236 @@ export async function renderDuel(
         const oy = omt * omt * y0 + 2 * omt * k * my + k * k * y1;
         fb.drawGlowCircle(ox, oy, 16, [82, 248, 156, 195]);
         fb.fillCircle(ox, oy, 6, [230, 255, 240, 250]);
+      } else if (fx.kind === "hookShot") {
+        const flight = fx.flight ?? 0.34;
+        const retDur = fx.returnDuration ?? 0.28;
+        const latchDur = 2.20;
+        const total = flight + (fx.hit ? latchDur : retDur) + 0.10;
+        if (age > total) continue;
+        const caster = byId[fx.side];
+        const target = byId[fx.side === "A" ? "B" : "A"];
+        // 出线点跟随当前竿尖：竿身后仰/前甩/抖竿/收竿时，鱼线起点始终贴在竿尖
+        const tipR = (fx.reach ?? caster.reach) * 0.92;
+        const [cx, cy] = worldToScreen(
+          visX[fx.side] + Math.cos(caster.weaponAngle) * tipR,
+          visY[fx.side] + Math.sin(caster.weaponAngle) * tipR,
+          cam,
+          shx,
+          shy,
+        );
+        const [ox, oy] = worldToScreen(fx.x, fx.y, cam, shx, shy);
+        const [dx, dy] = worldToScreen(fx.tx ?? fx.x, fx.ty ?? fx.y, cam, shx, shy);
+        let hx = ox;
+        let hy = oy;
+        let alpha = 255;
+        if (age <= flight) {
+          const k = clamp(age / flight, 0, 1);
+          hx = ox + (dx - ox) * k;
+          hy = oy + (dy - oy) * k - Math.sin(k * Math.PI) * 24 * cam.zoom;
+        } else if (fx.hit) {
+          const latchAge = age - flight;
+          const [tx, ty] = worldToScreen(target.x, target.y, cam, shx, shy);
+          hx = tx + Math.sin(latchAge * 27) * 9 * cam.zoom;
+          hy = ty + Math.cos(latchAge * 23) * 6 * cam.zoom;
+          if (latchAge > latchDur) alpha = Math.round(255 * clamp(1 - (latchAge - latchDur) / 0.10, 0, 1));
+        } else {
+          const back = clamp((age - flight) / retDur, 0, 1);
+          hx = dx + (cx - dx) * back;
+          hy = dy + (cy - dy) * back - Math.sin(back * Math.PI) * 30 * cam.zoom;
+          alpha = Math.round(255 * (1 - back * 0.42));
+        }
+        // 竿尖出线锚点：明确告诉观众线是从竹竿末端甩出的，不是从球体中心冒出
+        fb.drawGlowCircle(cx, cy, Math.round(15 * cam.zoom), [255, 214, 92, Math.round(alpha * 0.50)]);
+        fb.fillCircle(cx, cy, Math.max(4, Math.round(5 * cam.zoom)), [255, 246, 198, alpha]);
+        // 下垂鱼线：抛钩时绷紧，咬钩时随甩动抖动，落空收杆时向竿尖回收
+        const sag = Math.sin(age * 12) * 18 * cam.zoom;
+        const mx = (cx + hx) / 2;
+        const my = (cy + hy) / 2 + sag;
+        let lx = cx;
+        let ly = cy;
+        for (let i = 1; i <= 8; i++) {
+          const p = i / 8;
+          const qx = (1 - p) * (1 - p) * cx + 2 * (1 - p) * p * mx + p * p * hx;
+          const qy = (1 - p) * (1 - p) * cy + 2 * (1 - p) * p * my + p * p * hy;
+          fb.drawLine(lx, ly, qx, qy, Math.max(2, Math.round(3 * cam.zoom)), [255, 236, 156, alpha]);
+          lx = qx;
+          ly = qy;
+        }
+        const hookSpin = age * 8;
+        fb.drawGlowCircle(hx, hy, Math.round(24 * cam.zoom), [255, 214, 92, Math.round(alpha * 0.55)]);
+        fb.drawArc(hx, hy, Math.round(13 * cam.zoom), Math.max(3, Math.round(4 * cam.zoom)), -0.9 + hookSpin, 2.2 + hookSpin, [255, 246, 198, alpha]);
+        fb.drawLine(
+          hx,
+          hy,
+          hx + Math.cos(hookSpin + 2.4) * 14 * cam.zoom,
+          hy + Math.sin(hookSpin + 2.4) * 14 * cam.zoom,
+          Math.max(3, Math.round(4 * cam.zoom)),
+          [255, 214, 92, alpha],
+        );
+        if (age < 0.54) {
+          drawFit(
+            fb,
+            atlas,
+            fx.text,
+            clampTxtX(hx, 155),
+            clampTxtY(hy - Math.round(44 * cam.zoom), 90, 80),
+            [255, 232, 128, alpha],
+            250,
+            0.34,
+            "center",
+            3,
+          );
+        }
+      } else if (fx.kind === "hookTug") {
+        if (age > 0.46 || fx.tx === undefined || fx.ty === undefined) continue;
+        const k = clamp(age / 0.46, 0, 1);
+        const [x0, y0] = worldToScreen(fx.x, fx.y, cam, shx, shy);
+        const [x1, y1] = worldToScreen(fx.tx, fx.ty, cam, shx, shy);
+        const sag = Math.sin(k * Math.PI) * 56 * cam.zoom;
+        const my = (y0 + y1) / 2 + sag;
+        const alpha = Math.round(255 * (1 - k * 0.55));
+        let px = x0;
+        let py = y0;
+        for (let i = 1; i <= 10; i++) {
+          const p = i / 10;
+          const qx = (1 - p) * (1 - p) * x0 + 2 * (1 - p) * p * ((x0 + x1) / 2) + p * p * x1;
+          const qy = (1 - p) * (1 - p) * y0 + 2 * (1 - p) * p * my + p * p * y1;
+          fb.drawLine(px, py, qx, qy, Math.max(2, Math.round(3 * cam.zoom)), [255, 226, 132, alpha]);
+          px = qx;
+          py = qy;
+        }
+        fb.drawArc(x1, y1, Math.round(16 * cam.zoom), Math.max(3, Math.round(4 * cam.zoom)), -0.9 + k * 2.4, 1.4 + k * 2.4, [255, 246, 198, alpha]);
+        fb.drawLine(x1, y1, x1 + Math.cos(k * 5) * 12 * cam.zoom, y1 + Math.sin(k * 5) * 12 * cam.zoom, 4, [255, 214, 92, alpha]);
+      } else if (fx.kind === "inkRing") {
+        if (age > 0.78) continue;
+        const k = clamp(age / 0.78, 0, 1);
+        const [px, py] = worldToScreen(fx.x, fx.y, cam, shx, shy);
+        const fullR = Math.round((fx.radius ?? 180) * SCALE_X * cam.zoom);
+        const rad = Math.max(8, Math.round(fullR * (0.18 + 0.82 * (1 - Math.pow(1 - k, 3)))));
+        const alpha = Math.round(245 * (1 - k * 0.62));
+        fb.drawGlowCircle(px, py, rad + Math.round(16 * cam.zoom), [24, 176, 136, Math.round(alpha * 0.26)]);
+        fb.strokeRing(px, py, rad, Math.max(3, Math.round(8 * (1 - k * 0.4) * cam.zoom)), [62, 214, 166, alpha]);
+        fb.strokeRing(px, py, Math.round(rad * 0.76), Math.max(2, Math.round(4 * cam.zoom)), [196, 168, 92, Math.round(alpha * 0.85)]);
+        for (let rune = 0; rune < 14; rune++) {
+          const ta = (rune * Math.PI * 2) / 14 + fx.t0 * 2;
+          fb.fillCircle(
+            Math.round(px + Math.cos(ta) * rad),
+            Math.round(py + Math.sin(ta) * rad),
+            Math.max(3, Math.round(6 * (1 - k * 0.4) * cam.zoom)),
+            rune % 3 === 0 ? [236, 92, 62, alpha] : [236, 226, 198, alpha],
+          );
+        }
+        if (age < 0.44) {
+          drawFit(fb, atlas, fx.text, clampTxtX(px, 150), clampTxtY(py - Math.round(46 * cam.zoom), 90, 80), [236, 246, 214, alpha], 270, 0.36, "center", 3);
+        }
+      } else if (fx.kind === "inkChain") {
+        if (age > 0.48 || fx.tx === undefined || fx.ty === undefined) continue;
+        const k = clamp(age / 0.48, 0, 1);
+        const [x0, y0] = worldToScreen(fx.x, fx.y, cam, shx, shy);
+        const [x1, y1] = worldToScreen(fx.tx, fx.ty, cam, shx, shy);
+        const alpha = Math.round(255 * (1 - k * 0.4));
+        for (let chain = 0; chain < 5; chain++) {
+          const ta = (chain * Math.PI * 2) / 5 + fx.t0 * 3;
+          let px = Math.round(x0 + Math.cos(ta) * 16 * cam.zoom);
+          let py = Math.round(y0 + Math.sin(ta) * 16 * cam.zoom);
+          for (let seg = 1; seg <= 6; seg++) {
+            const p = seg / 6;
+            const jitter = Math.sin(fx.t0 * 27 + chain * 1.9 + seg * 2.3) * 16 * cam.zoom * (1 - p * 0.4);
+            const qx = Math.round(x0 + (x1 - x0) * p + Math.cos(ta + Math.PI / 2) * jitter);
+            const qy = Math.round(y0 + (y1 - y0) * p + Math.sin(ta + Math.PI / 2) * jitter);
+            fb.drawLine(px, py, qx, qy, Math.max(2, Math.round((5 - seg * 0.45) * cam.zoom)), seg % 2 === 0 ? [236, 92, 62, alpha] : [62, 214, 166, alpha]);
+            px = qx;
+            py = qy;
+          }
+        }
+        fb.drawGlowCircle(x1, y1, Math.round(38 * cam.zoom), [236, 92, 62, Math.round(alpha * 0.55)]);
+        if (age < 0.36) {
+          drawFit(fb, atlas, fx.text, clampTxtX(x1, 150), clampTxtY(y1 - Math.round(42 * cam.zoom), 90, 80), [236, 246, 214, alpha], 260, 0.34, "center", 3);
+        }
+      } else if (fx.kind === "oilSplash") {
+        if (age > 0.52) continue;
+        const k = age / 0.52;
+        const [px, py] = worldToScreen(fx.x, fx.y, cam, shx, shy);
+        const rad = Math.round((26 + 96 * k) * cam.zoom);
+        const alpha = Math.round(220 * (1 - k));
+        fb.drawGlowCircle(px, py, rad, [255, 168, 58, Math.round(alpha * 0.45)]);
+        fb.strokeRing(px, py, rad, Math.max(3, Math.round(7 * (1 - k) * cam.zoom)), [255, 196, 82, alpha]);
+        for (let i = 0; i < 9; i++) {
+          const ta = (i * Math.PI * 2) / 9 + fx.t0 * 4;
+          const dr = rad * (0.72 + (i % 3) * 0.18);
+          fb.fillCircle(px + Math.cos(ta) * dr, py + Math.sin(ta) * dr, Math.max(3, Math.round(7 * (1 - k) * cam.zoom)), [255, 226, 128, alpha]);
+        }
+      } else if (fx.kind === "shockArc") {
+        if (age > 0.36 || fx.tx === undefined || fx.ty === undefined) continue;
+        const k = age / 0.36;
+        const [x0, y0] = worldToScreen(fx.x, fx.y, cam, shx, shy);
+        const [x1, y1] = worldToScreen(fx.tx, fx.ty, cam, shx, shy);
+        const dx = x1 - x0;
+        const dy = y1 - y0;
+        const len = Math.max(1, Math.hypot(dx, dy));
+        const nx = -dy / len;
+        const ny = dx / len;
+        const alpha = Math.round(255 * (1 - k));
+        for (let arc = 0; arc < 3; arc++) {
+          const phase = fx.t0 * 31 + arc * 2.1 + age * 44;
+          let ax = x0;
+          let ay = y0;
+          for (let i = 1; i <= 7; i++) {
+            const p = i / 7;
+            const off = Math.sin(phase + i * 1.7) * 17 * cam.zoom * (1 - p * 0.45);
+            const bx = x0 + dx * p + nx * off;
+            const by = y0 + dy * p + ny * off;
+            fb.drawLine(ax, ay, bx, by, Math.max(2, Math.round((4 - arc) * cam.zoom)), arc === 0 ? [236, 255, 255, alpha] : [fx.color[0], fx.color[1], fx.color[2], alpha]);
+            ax = bx;
+            ay = by;
+          }
+        }
+        fb.drawGlowCircle(x1, y1, Math.round(34 * cam.zoom), [96, 226, 255, Math.round(alpha * 0.7)]);
+      } else if (fx.kind === "panSlam") {
+        if (age > 0.56) continue;
+        const k = age / 0.56;
+        const [px, py] = worldToScreen(fx.x, fx.y, cam, shx, shy);
+        const [ox, oy] = worldToScreen(fx.tx ?? fx.x, fx.ty ?? fx.y, cam, shx, shy);
+        const dir = Math.atan2(py - oy, px - ox);
+        const alpha = Math.round(250 * (1 - k));
+        fb.drawGlowCircle(px, py, Math.round((70 + 110 * k) * cam.zoom), [255, 168, 58, Math.round(alpha * 0.38)]);
+        for (let ring = 0; ring < 3; ring++) {
+          const rad = Math.round((34 + (96 + ring * 26) * k) * cam.zoom);
+          fb.drawArc(px, py, rad, Math.round((26 - ring * 6) * cam.zoom), dir - 1.15, dir + 1.15, ring === 0 ? [255, 196, 82, alpha] : [255, 248, 198, Math.round(alpha * 0.82)]);
+        }
+        for (let i = 0; i < 11; i++) {
+          const ta = dir + (i - 5) * 0.23;
+          const r0 = Math.round((30 + 32 * k) * cam.zoom);
+          const r1 = Math.round((90 + 150 * k) * cam.zoom);
+          fb.drawLine(px + Math.cos(ta) * r0, py + Math.sin(ta) * r0, px + Math.cos(ta) * r1, py + Math.sin(ta) * r1, Math.max(3, Math.round(7 * (1 - k) * cam.zoom)), i % 2 === 0 ? [255, 244, 188, alpha] : [255, 176, 58, alpha]);
+          fb.fillCircle(px + Math.cos(ta) * r1, py + Math.sin(ta) * r1, Math.max(3, Math.round(6 * (1 - k) * cam.zoom)), [255, 214, 118, alpha]);
+        }
+      } else if (fx.kind === "shockBurst") {
+        if (age > 0.46) continue;
+        const k = age / 0.46;
+        const [px, py] = worldToScreen(fx.x, fx.y, cam, shx, shy);
+        const alpha = Math.round(255 * (1 - k));
+        fb.drawGlowCircle(px, py, Math.round((42 + 90 * k) * cam.zoom), [96, 226, 255, Math.round(alpha * 0.42)]);
+        fb.strokeRing(px, py, Math.round((28 + 118 * k) * cam.zoom), Math.max(3, Math.round(7 * (1 - k) * cam.zoom)), [96, 226, 255, alpha]);
+        fb.strokeRing(px, py, Math.round((18 + 72 * k) * cam.zoom), Math.max(2, Math.round(4 * (1 - k) * cam.zoom)), [236, 255, 255, alpha]);
+        for (let bolt = 0; bolt < 16; bolt++) {
+          const ta = (bolt * Math.PI * 2) / 16 + fx.t0 * 5;
+          const len = (62 + 138 * k) * cam.zoom;
+          let bx = px;
+          let by = py;
+          for (let seg = 1; seg <= 4; seg++) {
+            const p = seg / 4;
+            const jitter = Math.sin(fx.t0 * 37 + bolt * 2.3 + seg * 1.9) * 16 * cam.zoom * (1 - p * 0.4);
+            const nx = -Math.sin(ta);
+            const ny = Math.cos(ta);
+            const ex = px + Math.cos(ta) * len * p + nx * jitter;
+            const ey = py + Math.sin(ta) * len * p + ny * jitter;
+            fb.drawLine(bx, by, ex, ey, Math.max(2, Math.round((5 - seg * 0.6) * cam.zoom)), seg % 2 === 0 ? [236, 255, 255, alpha] : [96, 226, 255, alpha]);
+            bx = ex;
+            by = ey;
+          }
+          fb.fillCircle(bx, by, Math.max(3, Math.round(7 * (1 - k) * cam.zoom)), [236, 255, 255, alpha]);
+        }
       } else if (fx.kind === "hitBurst") {
         // 受击冲击波与火花：外扩清晰受击光环 + 放射高能火星，让每一次技能或召唤物命中都有扎实打击感
         if (age > 0.30) continue;

@@ -29,8 +29,11 @@ export type BallSkillKind =
   | "voodoo_doll"
   | "boxer_rope"
   | "weapon_guest";
-export type WeaponKind = "greatsword" | "twinblade" | "scythe" | "hammer" | "blood_drop";
+export type WeaponKind = "greatsword" | "twinblade" | "scythe" | "hammer" | "blood_drop" | "fishing_rod" | "frying_pan" | "electric_racket" | "ink_brush";
 export type ScaleKind = "reach" | "spin" | "multiweapon" | "titan" | "blooddrop";
+export type WeaponMotionKind = "orbit" | "cast" | "swing" | "jab" | "seal";
+export type WeaponMotionPhase = "idle" | "windup" | "strike" | "recover";
+export type HookShotPhase = "idle" | "launch" | "latched" | "return" | "recover";
 
 export interface SkillDef {
   name: string;
@@ -107,6 +110,37 @@ export interface FighterState {
   bloodDropTargetY?: number;
   bloodDropHit?: boolean;
   bloodDropStep?: number;
+  // 另类武器状态：鱼竿抛钩 / 平底锅热油 / 电蚊拍连锁电击
+  hookTimer?: number;
+  hookFrom?: Side | null;
+  hookShotPhase?: HookShotPhase;
+  hookShotTimer?: number;
+  hookShotHit?: boolean;
+  hookShotVictim?: Side | null;
+  hookShotTickCd?: number;
+  hookShotCharge?: number;
+  // 画地为牢：地面牢圈 + 入圈锁链困住
+  inkRingPhase?: "idle" | "draw" | "active" | "snap" | "recover";
+  inkRingTimer?: number;
+  inkRingX?: number;
+  inkRingY?: number;
+  inkRingRadius?: number;
+  inkRingVictim?: Side | null;
+  inkRingTickCd?: number;
+  inkTrapTimer?: number;
+  inkTrapFrom?: Side | null;
+  inkTrapX?: number;
+  inkTrapY?: number;
+  inkTrapRadius?: number;
+  oilTimer?: number;
+  oilPower?: number;
+  shockTimer?: number;
+  shockTicks?: number;
+  shockDmg?: number;
+  shockTickCd?: number;
+  shockFrom?: Side | null;
+  motionPhase?: WeaponMotionPhase;
+  motionTimer?: number;
 }
 
 export type SimEvent =
@@ -160,6 +194,27 @@ export type SimEvent =
       bloodDropPhase?: "orbit" | "launch" | "return" | "latched";
       bloodDropGrowth?: number;
       bloodDropChance?: number;
+      hookTimer?: number;
+      hookFrom?: Side | null;
+      hookShotPhase?: HookShotPhase;
+      hookShotTimer?: number;
+      inkRingPhase?: FighterState["inkRingPhase"];
+      inkRingTimer?: number;
+      inkRingX?: number;
+      inkRingY?: number;
+      inkRingRadius?: number;
+      inkRingVictim?: Side | null;
+      inkTrapTimer?: number;
+      inkTrapFrom?: Side | null;
+      inkTrapX?: number;
+      inkTrapY?: number;
+      inkTrapRadius?: number;
+      oilTimer?: number;
+      oilPower?: number;
+      shockTimer?: number;
+      shockTicks?: number;
+      motionPhase?: WeaponMotionPhase;
+      motionTimer?: number;
       statLabel?: string;
     }
   | { tick: number; t: number; type: "wallBounce"; id: Side; x: number; y: number }
@@ -185,7 +240,7 @@ export type SimEvent =
       t: number;
       type: "skillEffect";
       id: Side;
-      kind: "lifesteal" | "rage" | "bounce";
+      kind: "lifesteal" | "rage" | "bounce" | "hook" | "oil" | "shock" | "pan_slam" | "shock_burst" | "ink";
       name: string;
       x: number;
       y: number;
@@ -213,6 +268,22 @@ export type SimEvent =
       returnDuration: number;
       reach: number;
       growth: number;
+    }
+  | {
+      tick: number;
+      t: number;
+      type: "hookShot";
+      id: Side;
+      target: Side;
+      x: number;
+      y: number;
+      tx: number;
+      ty: number;
+      hit: boolean;
+      flight: number;
+      returnDuration: number;
+      reach: number;
+      charge: number;
     }
   | { tick: number; t: number; type: "seriousPunch"; id: Side; target: Side; x: number; y: number; tx: number; ty: number; power: number }
   | { tick: number; t: number; type: "railgunShot"; id: Side; target: Side; x: number; y: number; tx: number; ty: number; power: number }
@@ -360,6 +431,18 @@ function segmentToSegment(
 }
 
 function computeStatLabel(f: FighterState): string {
+  if (f.weaponKind === "fishing_rod") {
+    return `竿长 ${Math.round((f.reach / Math.max(1, f.baseReach)) * 100)}%`;
+  }
+  if (f.weaponKind === "ink_brush") {
+    return `牢圈 ${Math.round((f.reach / Math.max(1, f.baseReach)) * 100)}%`;
+  }
+  if (f.weaponKind === "frying_pan") {
+    return `直径 ${Math.round((f.reach / Math.max(1, f.baseReach)) * 100)}%`;
+  }
+  if (f.weaponKind === "electric_racket") {
+    return `电弧 ×${2 + Math.floor(f.rageStacks / 2)}`;
+  }
   if (f.scaleKind === "reach") {
     return `刀长 ${Math.round((f.reach / f.baseReach) * 100)}%`;
   }
@@ -380,6 +463,317 @@ function computeStatLabel(f: FighterState): string {
 /** 血滴子命中率：飞轮越大越容易咬住目标，但整体保持低命中高风险定位 */
 function bloodDropHitChance(f: FighterState): number {
   return clamp(0.16 + (f.bloodDropGrowth ?? 0) * 0.34 + f.rageStacks * 0.006, 0.14, 0.58);
+}
+
+export function weaponMotionKind(kind: WeaponKind | undefined): WeaponMotionKind {
+  if (kind === "fishing_rod") return "cast";
+  if (kind === "frying_pan") return "swing";
+  if (kind === "electric_racket") return "jab";
+  if (kind === "ink_brush") return "seal";
+  return "orbit";
+}
+
+function weaponPhaseDuration(motion: WeaponMotionKind, phase: WeaponMotionPhase): number {
+  if (phase === "windup") return motion === "cast" ? 0.10 : motion === "swing" ? 0.18 : 0.06;
+  if (phase === "strike") return motion === "cast" ? 0.24 : motion === "swing" ? 0.22 : 0.13;
+  if (phase === "recover") return motion === "cast" ? 0.14 : motion === "swing" ? 0.16 : 0.10;
+  return 0;
+}
+
+const HOOK_FLIGHT = 0.34;
+const HOOK_LATCH = 2.20;
+const HOOK_RETURN = 0.28;
+const HOOK_RECOVER = 0.18;
+
+function hookShotActive(f: FighterState): boolean {
+  return f.weaponKind === "fishing_rod" && (f.hookShotPhase ?? "idle") !== "idle";
+}
+
+/** 鱼线只从竿尖出：所有鱼钩事件与持续连线共用同一个竿尖坐标 */
+function hookTip(f: FighterState): { x: number; y: number } {
+  const r = f.reach * 0.92;
+  return { x: f.x + Math.cos(f.weaponAngle) * r, y: f.y + Math.sin(f.weaponAngle) * r };
+}
+
+const INK_DRAW = 0.26;
+const INK_TRAP_LIFE = 4.0;
+const INK_SNAP = 1.9;
+const INK_RECOVER = 0.28;
+const INK_DOT_CD = 0.22;
+
+function inkRingActive(f: FighterState): boolean {
+  return f.weaponKind === "ink_brush" && (f.inkRingPhase ?? "idle") !== "idle";
+}
+
+function inkVictimLocked(f: FighterState): boolean {
+  return (f.inkTrapTimer ?? 0) > 0 && Boolean(f.inkTrapFrom);
+}
+
+/** 被墨链锁住的目标在圈内高频甩动，而不是继续沿自己的追击向量移动 */
+function updateInkVictimMotion(f: FighterState, time: number): void {
+  if (!inkVictimLocked(f)) return;
+  const cx = f.inkTrapX ?? f.x;
+  const cy = f.inkTrapY ?? f.y;
+  const dx = cx - f.x;
+  const dy = cy - f.y;
+  const d = Math.max(1, Math.hypot(dx, dy));
+  const nx = dx / d;
+  const ny = dy / d;
+  const swing = Math.sin(time * 19 + (f.cfg.id === "A" ? 0 : 1.4)) * 190;
+  f.vx = nx * 145 - ny * swing;
+  f.vy = ny * 145 + nx * swing;
+}
+
+/** 锁链甩动不能把目标甩出牢圈 */
+function clampInkVictimPosition(f: FighterState): void {
+  if (!inkVictimLocked(f)) return;
+  const cx = f.inkTrapX ?? f.x;
+  const cy = f.inkTrapY ?? f.y;
+  const maxR = Math.max(70, (f.inkTrapRadius ?? 200) * 0.72);
+  const dx = f.x - cx;
+  const dy = f.y - cy;
+  const d = Math.hypot(dx, dy);
+  if (d > maxR) {
+    f.x = cx + (dx / d) * maxR;
+    f.y = cy + (dy / d) * maxR;
+  }
+}
+
+function inkRingRadius(f: FighterState): number {
+  return Math.round(f.reach * 1.18);
+}
+
+/** 抛钩出手：先锁定一次命中/落空结果，渲染据此播放飞钩或空勾收杆动画 */
+function launchHookShot(
+  f: FighterState,
+  target: FighterState,
+  tick: number,
+  time: number,
+  rng: () => number,
+  emit: (event: SimEvent) => void,
+): void {
+  const dist = Math.hypot(target.x - f.x, target.y - f.y);
+  const hit = dist <= Math.max(760, f.reach * 2.60) && rng() < 0.86;
+  f.hookShotPhase = "launch";
+  f.hookShotTimer = HOOK_FLIGHT;
+  f.hookShotHit = hit;
+  f.hookShotVictim = hit ? target.cfg.id : null;
+  f.hookShotTickCd = 0;
+  f.hookShotCharge = f.rageStacks;
+  f.vx = 0;
+  f.vy = 0;
+  f.action = "skill";
+  f.actionTimer = HOOK_FLIGHT + HOOK_LATCH + HOOK_RETURN + HOOK_RECOVER;
+  const tx = target.x + target.vx * HOOK_FLIGHT * 0.55;
+  const ty = target.y + target.vy * HOOK_FLIGHT * 0.55;
+  const tip = hookTip(f);
+  emit({
+    tick,
+    t: time,
+    type: "hookShot",
+    id: f.cfg.id,
+    target: target.cfg.id,
+    x: Math.round(tip.x),
+    y: Math.round(tip.y),
+    tx: Math.round(tx),
+    ty: Math.round(ty),
+    hit,
+    flight: HOOK_FLIGHT,
+    returnDuration: HOOK_RETURN,
+    reach: f.reach,
+    charge: f.rageStacks,
+  });
+}
+
+/** 非环绕武器的姿态推进：指向 / 蓄力挥拍 / 短促前刺，旧武器仍按环绕逻辑旋转 */
+export function updateWeaponPose(f: FighterState, foe: FighterState, dt: number): void {
+  const motion = weaponMotionKind(f.weaponKind);
+  if (motion === "cast" && hookShotActive(f)) {
+    // 脚下钉住，但竿身要做完整抛竿：后仰蓄力 → 前甩出钩 → 咬钩抖竿 → 空勾收杆
+    const aim = Math.atan2(foe.y - f.y, foe.x - f.x);
+    const dir = f.spinDir;
+    const phase = f.hookShotPhase ?? "idle";
+    const timer = f.hookShotTimer ?? 0;
+    f.motionTimer = timer;
+    if (phase === "launch") {
+      const p = clamp(1 - timer / HOOK_FLIGHT, 0, 1);
+      const ease = p * p * (3 - 2 * p);
+      f.weaponAngle = aim - dir * (0.95 - 1.05 * ease);
+      f.motionPhase = "strike";
+    } else if (phase === "latched") {
+      const thrash = Math.sin((HOOK_LATCH - timer) * 19) * 0.22;
+      f.weaponAngle = aim + dir * (0.08 + thrash);
+      f.motionPhase = "strike";
+    } else if (phase === "return") {
+      const p = clamp(1 - timer / HOOK_RETURN, 0, 1);
+      f.weaponAngle = aim - dir * (0.18 + 0.38 * p);
+      f.motionPhase = "recover";
+    } else {
+      const p = clamp(1 - timer / HOOK_RECOVER, 0, 1);
+      f.weaponAngle = aim - dir * 0.42 * (1 - p);
+      f.motionPhase = "recover";
+    }
+    return;
+  }
+  if (motion === "seal") {
+    // 判官笔画圈：点地旋笔 → 空圈守株 → 入圈锁链抖笔 → 收笔
+    const ringPhase = f.inkRingPhase ?? "idle";
+    const timer = f.inkRingTimer ?? 0;
+    f.motionTimer = timer;
+    const aim = Math.atan2(foe.y - f.y, foe.x - f.x);
+    if (ringPhase === "draw") {
+      const p = clamp(1 - timer / INK_DRAW, 0, 1);
+      f.weaponAngle = -f.spinDir * Math.PI * 0.62 + f.spinDir * p * Math.PI * 2.15;
+      f.motionPhase = "strike";
+    } else if (ringPhase === "active") {
+      f.weaponAngle = Math.atan2((f.inkRingY ?? f.y) - f.y, (f.inkRingX ?? f.x) - f.x);
+      f.motionPhase = "recover";
+    } else if (ringPhase === "snap") {
+      f.weaponAngle = aim + f.spinDir * Math.sin((INK_SNAP - timer) * 17) * 0.16;
+      f.motionPhase = "strike";
+    } else if (ringPhase === "recover") {
+      f.weaponAngle = aim + f.spinDir * 0.42 * clamp(timer / INK_RECOVER, 0, 1);
+      f.motionPhase = "recover";
+    } else {
+      f.weaponAngle = aim + f.spinDir * 0.55;
+      f.motionPhase = "idle";
+    }
+    return;
+  }
+  if (motion === "orbit") {
+    f.motionPhase = "idle";
+    f.motionTimer = 0;
+    return;
+  }
+
+  const aim = Math.atan2(foe.y - f.y, foe.x - f.x);
+  const dir = f.spinDir;
+  let phase = f.motionPhase ?? "idle";
+  let timer = Math.max(0, (f.motionTimer ?? 0) - dt);
+
+  if (phase === "idle") {
+    if (f.skillCd <= 0) {
+      phase = "windup";
+      timer = weaponPhaseDuration(motion, "windup");
+    }
+  } else if (timer <= 0) {
+    if (phase === "windup") {
+      phase = "strike";
+      timer = weaponPhaseDuration(motion, "strike");
+    } else if (phase === "strike") {
+      phase = "recover";
+      timer = weaponPhaseDuration(motion, "recover");
+    } else {
+      phase = "idle";
+      timer = 0;
+    }
+  }
+
+  f.motionPhase = phase;
+  f.motionTimer = timer;
+  const duration = weaponPhaseDuration(motion, phase);
+  const p = duration > 0 ? clamp(1 - timer / duration, 0, 1) : 0;
+
+  if (motion === "cast") {
+    f.weaponAngle =
+      phase === "idle"
+        ? aim - dir * 0.42
+        : phase === "windup"
+          ? aim - dir * (0.42 + 0.35 * p)
+          : phase === "strike"
+            ? aim - dir * 0.08 * (1 - p)
+            : aim + dir * 0.18 * p;
+  } else if (motion === "swing") {
+    f.weaponAngle =
+      phase === "idle"
+        ? aim + dir * 0.95
+        : phase === "windup"
+          ? aim + dir * (0.95 + 0.45 * p)
+          : phase === "strike"
+            ? aim + dir * (1.4 - 2.8 * p)
+            : aim - dir * 1.4 * (1 - p);
+  } else {
+    f.weaponAngle =
+      phase === "idle"
+        ? aim + dir * 0.38
+        : phase === "windup"
+          ? aim + dir * (0.38 + 0.24 * p)
+          : phase === "strike"
+            ? aim + dir * (0.62 - 0.78 * p)
+            : aim - dir * 0.16 * (1 - p);
+  }
+}
+
+/** 另类武器命中的专属状态：鱼竿拉扯、平底锅热油打滑、电蚊拍连锁电击 */
+function triggerWeaponStatus(
+  caster: FighterState,
+  target: FighterState,
+  damage: number,
+  tick: number,
+  time: number,
+  emit: (event: SimEvent) => void,
+): void {
+  // 鱼竿不在此处结算：命中/落空/甩动全部由 hookShot 状态机统一处理
+  if (caster.weaponKind === "frying_pan") {
+    target.oilTimer = Math.max(target.oilTimer ?? 0, 1.45);
+    target.oilPower = clamp(0.75 + caster.rageStacks * 0.09, 0.75, 1.45);
+    emit({
+      tick,
+      t: time,
+      type: "skillEffect",
+      id: caster.cfg.id,
+      kind: "oil",
+      name: "滚油打滑",
+      x: Math.round(target.x),
+      y: Math.round(target.y),
+      stacks: caster.rageStacks,
+    });
+    emit({
+      tick,
+      t: time,
+      type: "skillEffect",
+      id: caster.cfg.id,
+      kind: "pan_slam",
+      name: "锅铲轰飞",
+      x: Math.round(target.x),
+      y: Math.round(target.y),
+      tx: Math.round(caster.x),
+      ty: Math.round(caster.y),
+      stacks: caster.rageStacks,
+    });
+  } else if (caster.weaponKind === "electric_racket") {
+    target.shockTimer = 0.92;
+    target.shockTicks = 3 + Math.min(3, Math.floor(caster.rageStacks / 3));
+    target.shockDmg = clamp(Math.round(damage * 0.11), 4, 15);
+    target.shockTickCd = 0.18;
+    target.shockFrom = caster.cfg.id;
+    emit({
+      tick,
+      t: time,
+      type: "skillEffect",
+      id: caster.cfg.id,
+      kind: "shock",
+      name: "电链传导",
+      x: Math.round(caster.x),
+      y: Math.round(caster.y),
+      tx: Math.round(target.x),
+      ty: Math.round(target.y),
+      stacks: caster.rageStacks,
+    });
+    emit({
+      tick,
+      t: time,
+      type: "skillEffect",
+      id: caster.cfg.id,
+      kind: "shock_burst",
+      name: "电弧炸裂",
+      x: Math.round(target.x),
+      y: Math.round(target.y),
+      tx: Math.round(caster.x),
+      ty: Math.round(caster.y),
+      stacks: caster.rageStacks,
+    });
+  }
 }
 
 export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number, maxDuration = 28): SimEvent[] {
@@ -436,6 +830,35 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
       bloodDropGrowth: 0,
       bloodDropChance: 0,
       bloodDropStep: 0,
+      hookTimer: 0,
+      hookFrom: null,
+      hookShotPhase: "idle",
+      hookShotTimer: 0,
+      hookShotHit: false,
+      hookShotVictim: null,
+      hookShotTickCd: 0,
+      hookShotCharge: 0,
+      inkRingPhase: "idle",
+      inkRingTimer: 0,
+      inkRingX: 0,
+      inkRingY: 0,
+      inkRingRadius: 0,
+      inkRingVictim: null,
+      inkRingTickCd: 0,
+      inkTrapTimer: 0,
+      inkTrapFrom: null,
+      inkTrapX: 0,
+      inkTrapY: 0,
+      inkTrapRadius: 0,
+      oilTimer: 0,
+      oilPower: 0,
+      shockTimer: 0,
+      shockTicks: 0,
+      shockDmg: 0,
+      shockTickCd: 0,
+      shockFrom: null,
+      motionPhase: "idle",
+      motionTimer: 0,
     };
     if (scaleKind === "blooddrop") st.bloodDropChance = bloodDropHitChance(st);
     st.statLabel = computeStatLabel(st);
@@ -448,15 +871,21 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
 
   for (const f of [A, B]) {
     const defaultHook =
-      f.scaleKind === "reach"
-        ? "★ 越砍刀身越长 · 四十米巨刃横扫 ★"
-        : f.scaleKind === "spin"
-          ? "★ 越砍转速越快 · 五倍超音速光轮 ★"
-          : f.scaleKind === "multiweapon"
-            ? "★ 每次命中加飞刀 · 十二刃电扇绞杀 ★"
-            : f.scaleKind === "blooddrop"
-              ? "★ 飞轮越转越大 · 命中率飙升 · 咬住即斩 ★"
-              : "★ 越砸战锤越大 · 轰飞撞墙粉碎 ★";
+      f.weaponKind === "fishing_rod"
+        ? "★ 鱼钩越甩越远 · 咬住就往回拖 ★"
+        : f.weaponKind === "frying_pan"
+          ? "★ 锅面越拍越大 · 滚油满地打滑 ★"
+          : f.weaponKind === "electric_racket"
+            ? "★ 电网越拍越密 · 连锁电击不停 ★"
+            : f.scaleKind === "reach"
+              ? "★ 越砍刀身越长 · 四十米巨刃横扫 ★"
+              : f.scaleKind === "spin"
+                ? "★ 越砍转速越快 · 五倍超音速光轮 ★"
+                : f.scaleKind === "multiweapon"
+                  ? "★ 每次命中加飞刀 · 十二刃电扇绞杀 ★"
+                  : f.scaleKind === "blooddrop"
+                    ? "★ 飞轮越转越大 · 命中率飙升 · 咬住即斩 ★"
+                    : "★ 越砸战锤越大 · 轰飞撞墙粉碎 ★";
     emit({
       tick: 0,
       t: 0,
@@ -489,10 +918,10 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
   let parryCd = 0;
   let parryCombo = 0;
   let lastParryTime = -10;
-  let timeSinceInteraction = 0;
 
   function currentSpeed(f: FighterState): number {
     if ((f.smashTimer ?? 0) > 0) return f.cfg.speed * 1.78;
+    const oilSlow = (f.oilTimer ?? 0) > 0 ? 0.78 : 1;
     const earlyBoost = time < 5.5 ? 1.15 : 1.0;
     const stackSpeedBoost =
       f.scaleKind === "spin"
@@ -502,7 +931,71 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
           : f.scaleKind === "blooddrop"
             ? 1 + f.rageStacks * 0.018
             : 1 + f.rageStacks * 0.022;
-    return f.cfg.speed * earlyBoost * Math.min(1.52, stackSpeedBoost);
+    return f.cfg.speed * earlyBoost * Math.min(1.52, stackSpeedBoost) * oilSlow;
+  }
+
+  /** 另类武器持续状态：鱼钩拉扯、热油减速、电弧跳伤；返回 true 表示本次跳伤终结对局 */
+  function tickWeaponStatuses(f: FighterState, foe: FighterState, tick: number): boolean {
+    const wasHooked = (f.hookTimer ?? 0) > 0;
+    f.hookTimer = Math.max(0, (f.hookTimer ?? 0) - DT);
+    if ((f.hookTimer ?? 0) > 0 && f.hookFrom) {
+      // 咬钩后不再直线拖回：以竿主为轴高频左右甩动，并维持轻微收线拉力
+      const source = f.hookFrom === "A" ? A : B;
+      const dx = f.x - source.x;
+      const dy = f.y - source.y;
+      const d = Math.max(0.001, Math.hypot(dx, dy));
+      const [pullX, pullY] = normalize(-dx, -dy, currentSpeed(f) * 0.34);
+      const swing = Math.sin(time * 27 + (f.cfg.id === "A" ? 0 : 1.4)) * currentSpeed(f) * 0.94;
+      f.vx = pullX + (-dy / d) * swing;
+      f.vy = pullY + (dx / d) * swing;
+    } else if (wasHooked) {
+      bounceApart(f, foe, 1.16);
+      f.hookFrom = null;
+    }
+    f.oilTimer = Math.max(0, (f.oilTimer ?? 0) - DT);
+    f.shockTimer = Math.max(0, (f.shockTimer ?? 0) - DT);
+    f.shockTickCd = Math.max(0, (f.shockTickCd ?? 0) - DT);
+    if ((f.shockTimer ?? 0) > 0 && (f.shockTickCd ?? 0) <= 0 && (f.shockTicks ?? 0) > 0) {
+      const dmg = Math.max(1, Math.round(f.shockDmg ?? 5));
+      const source = f.shockFrom === "A" ? A : B;
+      f.hp -= dmg;
+      f.shockTicks = (f.shockTicks ?? 0) - 1;
+      f.shockTickCd = 0.20;
+      emit({
+        tick,
+        t: time,
+        type: "damage",
+        id: f.cfg.id,
+        value: dmg,
+        from: f.shockFrom ?? foe.cfg.id,
+        hp: Math.max(0, f.hp),
+        x: Math.round(f.x),
+        y: Math.round(f.y),
+        tag: "电链灼烧",
+      });
+      emit({
+        tick,
+        t: time,
+        type: "skillEffect",
+        id: source.cfg.id,
+        kind: "shock",
+        name: "电链残留",
+        x: Math.round(source.x),
+        y: Math.round(source.y),
+        tx: Math.round(f.x),
+        ty: Math.round(f.y),
+        stacks: f.shockTicks ?? 0,
+      });
+      if (f.hp <= 0) {
+        f.hp = 0;
+        f.alive = false;
+        f.action = "death";
+        emit({ tick, t: time, type: "death", id: f.cfg.id, x: Math.round(f.x), y: Math.round(f.y) });
+        emit({ tick, t: time, type: "end", winner: source.cfg.id, duration: time });
+        return true;
+      }
+    }
+    return false;
   }
 
   function bounceWall(f: FighterState, foe: FighterState, tick: number): boolean {
@@ -535,7 +1028,8 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
         f.smashTimer = 0;
         const attacker = f.smashFrom === "A" ? A : B;
         const tempoMul = time > 5.8 ? 1.12 + Math.min(0.96, (time - 5.8) * 0.078) : 1.12;
-        const wallDmg = Math.round((52 + attacker.rageStacks * 4.5) * tempoMul);
+        let wallDmg = Math.round((52 + attacker.rageStacks * 4.5) * tempoMul);
+        if (f.weaponKind === "ink_brush") wallDmg = Math.max(1, Math.round(wallDmg * 0.24));
         f.hp -= wallDmg;
         emit({
           tick,
@@ -616,9 +1110,27 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
 
   function getBladeSegments(f: FighterState): Array<{ x1: number; y1: number; x2: number; y2: number }> {
     const segs: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
-    // 血滴子不是刀锋线段武器，命中完全走专属概率吸附状态机
-    if (f.scaleKind === "blooddrop") return segs;
+    // 血滴子、鱼竿与判官笔都不是刀锋线段武器：飞轮走吸附、鱼竿走抛钩、判官笔走地面牢圈
+    if (f.scaleKind === "blooddrop" || f.weaponKind === "fishing_rod" || f.weaponKind === "ink_brush") return segs;
     const innerR = BASE_RADIUS * f.bodyScale * 0.56;
+    const motion = weaponMotionKind(f.weaponKind);
+    if (motion !== "orbit") {
+      // 非环绕武器只在 strike 阶段开判定，避免待机时像转刀一样乱扫
+      if (f.motionPhase !== "strike") return segs;
+      const endR = motion === "cast" ? f.reach * 0.94 : motion === "swing" ? f.reach * 0.78 : f.reach * 0.62;
+      const angles = motion === "swing" ? [f.weaponAngle - 0.12, f.weaponAngle, f.weaponAngle + 0.12] : [f.weaponAngle];
+      for (const ang of angles) {
+        const cos = Math.cos(ang);
+        const sin = Math.sin(ang);
+        segs.push({
+          x1: f.x + cos * innerR,
+          y1: f.y + sin * innerR,
+          x2: f.x + cos * endR,
+          y2: f.y + sin * endR,
+        });
+      }
+      return segs;
+    }
     for (let k = 0; k < f.bladeCount; k++) {
       const ang = f.weaponAngle + (k * Math.PI * 2) / f.bladeCount;
       const cos = Math.cos(ang);
@@ -687,7 +1199,6 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
     caster.action = "skill";
     caster.actionTimer = 0.30;
     parryCombo = 0;
-    timeSinceInteraction = 0;
 
     emit({
       tick,
@@ -706,7 +1217,19 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
     // 针对四大武器流派精准校准单次伤害与 5.8s 后节奏提速曲线（锁定 20.5s~23.5s 完播甜点，胜率 42%~58%）
     let rawBase = 60;
     let stackSlope = 0.105;
-    if (caster.scaleKind === "reach") {
+    if (caster.weaponKind === "fishing_rod") {
+      rawBase = 38;
+      stackSlope = 0.060;
+    } else if (caster.weaponKind === "frying_pan") {
+      rawBase = 54;
+      stackSlope = 0.084;
+    } else if (caster.weaponKind === "electric_racket") {
+      rawBase = 62;
+      stackSlope = 0.095;
+    } else if (caster.weaponKind === "ink_brush") {
+      rawBase = 60;
+      stackSlope = 0.10;
+    } else if (caster.scaleKind === "reach") {
       rawBase = 58;
       stackSlope = 0.10;
     } else if (caster.scaleKind === "multiweapon") {
@@ -726,7 +1249,15 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
     const stackMul = 1 + (caster.rageStacks - 1) * stackSlope;
     const tempoMul = time > 5.4 ? 1.15 + Math.min(1.02, (time - 5.4) * 0.084) : 1.15;
     const isInstantKill = caster.weaponKind === "blood_drop";
-    const damage = isInstantKill ? target.hp + 1 : Math.max(1, Math.round(rawBase * stackMul * tempoMul));
+    let damage = isInstantKill ? target.hp + 1 : Math.max(1, Math.round(rawBase * stackMul * tempoMul));
+    // 鱼竿定身抛钩期间无法闪避，铁锅对姜太公的伤害适度收敛，保证演示对局仍在黄金时长收尾
+    if (caster.weaponKind === "frying_pan" && target.weaponKind === "fishing_rod") {
+      damage = Math.max(1, Math.round(damage * 0.50));
+    }
+    // 墨判官靠圈禁控场而非硬拼：爆发伤害收敛，让牢圈有机会多次展开
+    if (target.weaponKind === "ink_brush") {
+      damage = Math.max(1, Math.round(damage * 0.40));
+    }
     target.hp -= damage;
     target.action = "hit";
     target.actionTimer = 0.25;
@@ -808,20 +1339,317 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
       return true;
     }
 
-    if (caster.weaponKind === "hammer") {
-      // 百吨破墙锤：一锤将对手轰向竞技场墙壁，触发撞墙粉碎二段爆伤！
+    triggerWeaponStatus(caster, target, damage, tick, time, emit);
+
+    if (caster.weaponKind === "fishing_rod") {
+      // 鱼竿命中后不弹开：甩动与持续扣血全部由 hookShot 状态机接管
+    } else if (caster.weaponKind === "ink_brush") {
+      // 判官笔不由刀锋命中：入圈锁链与墨蚀由 inkRing 状态机接管，这里不弹开目标
+    } else if (caster.weaponKind === "hammer" || caster.weaponKind === "frying_pan") {
+      // 重锤 / 铁锅：一击把对手轰飞撞墙，铁锅的拍飞距离和滞空时间更夸张
+      const isPan = caster.weaponKind === "frying_pan";
       const dx = target.x - caster.x;
       const dy = target.y - caster.y;
-      const [kx, ky] = normalize(dx, dy, 880);
+      const [kx, ky] = normalize(dx, dy, isPan ? 1180 : 880);
       target.vx = kx;
       target.vy = ky;
-      target.smashTimer = 0.42;
+      target.smashTimer = isPan ? 0.52 : 0.42;
       target.smashFrom = caster.cfg.id;
-      const [cx, cy] = normalize(-dx, -dy, currentSpeed(caster) * 0.92);
+      const [cx, cy] = normalize(-dx, -dy, currentSpeed(caster) * (isPan ? 0.72 : 0.92));
       caster.vx = cx;
       caster.vy = cy;
     } else {
       bounceApart(caster, target, 1.06);
+    }
+    return false;
+  }
+
+  /** 姜太公抛钩状态机：出手定身 → 命中后持续甩动扣血 / 落空收杆 → 收竿硬直 */
+  function updateHookShotDuel(f: FighterState, foe: FighterState, tick: number): boolean {
+    if (f.weaponKind !== "fishing_rod") return false;
+    const phase = f.hookShotPhase ?? "idle";
+    if (phase === "idle") {
+      if (f.skillCd <= 0 && foe.alive) launchHookShot(f, foe, tick, time, rng, emit);
+      return false;
+    }
+
+    // 整个抛竿周期施法者钉在原地，只有鱼线和鱼钩在动
+    f.vx = 0;
+    f.vy = 0;
+    f.hookShotTickCd = Math.max(0, (f.hookShotTickCd ?? 0) - DT);
+    f.hookShotTimer = Math.max(0, (f.hookShotTimer ?? 0) - DT);
+
+    if (phase === "launch") {
+      if ((f.hookShotTimer ?? 0) > 0) return false;
+      const tip = hookTip(f);
+      if (f.hookShotHit && f.hookShotVictim === foe.cfg.id && foe.alive) {
+        f.hookShotPhase = "latched";
+        f.hookShotTimer = HOOK_LATCH;
+        f.hookShotTickCd = 0.06;
+        foe.hookTimer = HOOK_LATCH;
+        foe.hookFrom = f.cfg.id;
+        if (castWeaponHit(f, foe, tick, foe.x, foe.y)) return true;
+        emit({
+          tick,
+          t: time,
+          type: "skillEffect",
+          id: f.cfg.id,
+          kind: "hook",
+          name: "咬钩甩动",
+          x: Math.round(tip.x),
+          y: Math.round(tip.y),
+          tx: Math.round(foe.x),
+          ty: Math.round(foe.y),
+          stacks: f.rageStacks,
+        });
+      } else {
+        f.hookShotPhase = "return";
+        f.hookShotTimer = HOOK_RETURN;
+        f.skillCd = Math.max(f.skillCd, 0.26);
+        emit({
+          tick,
+          t: time,
+          type: "skillEffect",
+          id: f.cfg.id,
+          kind: "hook",
+          name: "空勾收杆",
+          x: Math.round(tip.x),
+          y: Math.round(tip.y),
+          tx: Math.round(tip.x + Math.cos(f.weaponAngle) * 40),
+          ty: Math.round(tip.y + Math.sin(f.weaponAngle) * 40),
+          stacks: f.rageStacks,
+        });
+      }
+      return false;
+    }
+
+    if (phase === "latched") {
+      if (foe.alive && (f.hookShotTickCd ?? 0) <= 0) {
+        const dmg = Math.max(6, Math.round(10 + f.rageStacks * 1.10 + time * 0.14));
+        foe.hp -= dmg;
+        foe.action = "hit";
+        foe.actionTimer = 0.16;
+        f.hookShotTickCd = 0.21;
+        emit({
+          tick,
+          t: time,
+          type: "damage",
+          id: foe.cfg.id,
+          value: dmg,
+          from: f.cfg.id,
+          hp: Math.max(0, foe.hp),
+          x: Math.round(foe.x),
+          y: Math.round(foe.y),
+          tag: "甩钩撕咬",
+        });
+        if (foe.hp <= 0) {
+          foe.hp = 0;
+          foe.alive = false;
+          foe.action = "death";
+          emit({ tick, t: time, type: "death", id: foe.cfg.id, x: Math.round(foe.x), y: Math.round(foe.y) });
+          emit({ tick, t: time, type: "end", winner: f.cfg.id, duration: time });
+          return true;
+        }
+      }
+      if ((f.hookShotTimer ?? 0) <= 0) {
+        foe.hookTimer = 0;
+        foe.hookFrom = null;
+        bounceApart(f, foe, 0.98);
+        f.hookShotPhase = "recover";
+        f.hookShotTimer = HOOK_RECOVER;
+        f.hookShotHit = false;
+        f.hookShotVictim = null;
+      }
+      return false;
+    }
+
+    if ((f.hookShotTimer ?? 0) > 0) return false;
+    if (phase === "return") {
+      f.hookShotPhase = "recover";
+      f.hookShotTimer = HOOK_RECOVER;
+      f.hookShotHit = false;
+      f.hookShotVictim = null;
+    } else {
+      f.hookShotPhase = "idle";
+      f.hookShotTimer = 0;
+      f.motionPhase = "idle";
+    }
+    return false;
+  }
+
+  /** 墨判官圈禁入圈目标：首次锁定走武器命中 funnel，之后由墨链状态机持续撕咬 */
+  function snapInkRingDuel(f: FighterState, foe: FighterState, tick: number, rx: number, ry: number, radius: number): boolean {
+    f.inkRingPhase = "snap";
+    f.inkRingTimer = INK_SNAP;
+    f.inkRingVictim = foe.cfg.id;
+    f.inkRingTickCd = 0.05;
+    foe.inkTrapTimer = INK_SNAP;
+    foe.inkTrapFrom = f.cfg.id;
+    foe.inkTrapX = rx;
+    foe.inkTrapY = ry;
+    foe.inkTrapRadius = radius;
+    foe.action = "hit";
+    foe.actionTimer = 0.22;
+    const ended = castWeaponHit(f, foe, tick, foe.x, foe.y);
+    emit({
+      tick,
+      t: time,
+      type: "skillEffect",
+      id: f.cfg.id,
+      kind: "ink",
+      name: "墨链锁喉",
+      x: Math.round(rx),
+      y: Math.round(ry),
+      tx: Math.round(foe.x),
+      ty: Math.round(foe.y),
+      stacks: f.rageStacks,
+    });
+    return ended;
+  }
+
+  /** 画地为牢状态机：点地成圈 → 空圈留作陷阱 → 入圈锁链困住 → 墨蚀持续扣血 → 收笔 */
+  function updateInkRingDuel(f: FighterState, foe: FighterState, tick: number): boolean {
+    if (f.weaponKind !== "ink_brush") return false;
+    const phase = f.inkRingPhase ?? "idle";
+    if (phase === "idle") {
+      if (f.skillCd <= 0 && foe.alive) {
+        f.inkRingPhase = "draw";
+        f.inkRingTimer = INK_DRAW;
+        f.inkRingX = f.x;
+        f.inkRingY = f.y;
+        f.inkRingRadius = inkRingRadius(f);
+        f.inkRingVictim = null;
+        f.inkRingTickCd = 0;
+        f.skillCd = Math.max(f.skillCd, f.cfg.active.cooldown + 0.62);
+        f.action = "skill";
+        f.actionTimer = INK_DRAW;
+        emit({
+          tick,
+          t: time,
+          type: "skillEffect",
+          id: f.cfg.id,
+          kind: "ink",
+          name: "落笔成牢",
+          x: Math.round(f.x),
+          y: Math.round(f.y),
+          tx: Math.round(f.x),
+          ty: Math.round(f.y),
+          stacks: f.inkRingRadius,
+        });
+      }
+      return false;
+    }
+
+    f.inkRingTimer = Math.max(0, (f.inkRingTimer ?? 0) - DT);
+    const rx = f.inkRingX ?? f.x;
+    const ry = f.inkRingY ?? f.y;
+    const radius = f.inkRingRadius ?? inkRingRadius(f);
+    const foeDist = Math.hypot(foe.x - rx, foe.y - ry);
+
+    if (phase === "draw") {
+      if ((f.inkRingTimer ?? 0) > 0) return false;
+      if (foe.alive && foeDist <= radius + 30) return snapInkRingDuel(f, foe, tick, rx, ry, radius);
+      f.inkRingPhase = "active";
+      f.inkRingTimer = INK_TRAP_LIFE;
+      emit({
+        tick,
+        t: time,
+        type: "skillEffect",
+        id: f.cfg.id,
+        kind: "ink",
+        name: "空圈留印",
+        x: Math.round(rx),
+        y: Math.round(ry),
+        tx: Math.round(rx),
+        ty: Math.round(ry),
+        stacks: radius,
+      });
+      return false;
+    }
+
+    if (phase === "active") {
+      // 空圈不是纯摆设：靠近牢圈的对手会被墨域向圆心拖入，踩线即锁
+      if (foe.alive && foeDist <= radius * 1.55) {
+        const [px, py] = normalize(rx - foe.x, ry - foe.y, 235);
+        foe.vx = foe.vx * 0.30 + px;
+        foe.vy = foe.vy * 0.30 + py;
+          }
+      if (foe.alive && (foe.inkTrapTimer ?? 0) <= 0 && foeDist <= radius) {
+        return snapInkRingDuel(f, foe, tick, rx, ry, radius);
+      }
+      if ((f.inkRingTimer ?? 0) <= 0) {
+        f.inkRingPhase = "recover";
+        f.inkRingTimer = INK_RECOVER;
+      }
+      return false;
+    }
+
+    if (phase === "snap") {
+      f.inkRingTickCd = Math.max(0, (f.inkRingTickCd ?? 0) - DT);
+      if (foe.alive && foe.inkTrapFrom === f.cfg.id) {
+        foe.inkTrapTimer = Math.max(foe.inkTrapTimer ?? 0, f.inkRingTimer ?? 0);
+        foe.inkTrapX = rx;
+        foe.inkTrapY = ry;
+        foe.inkTrapRadius = radius;
+        if ((f.inkRingTickCd ?? 0) <= 0) {
+          const dmg = Math.max(8, Math.round(13 + f.rageStacks * 1.45 + time * 0.18));
+          foe.hp -= dmg;
+          foe.action = "hit";
+          foe.actionTimer = 0.14;
+          f.inkRingTickCd = INK_DOT_CD;
+          emit({
+            tick,
+            t: time,
+            type: "damage",
+            id: foe.cfg.id,
+            value: dmg,
+            from: f.cfg.id,
+            hp: Math.max(0, foe.hp),
+            x: Math.round(foe.x),
+            y: Math.round(foe.y),
+            tag: "墨蚀撕咬",
+          });
+          emit({
+            tick,
+            t: time,
+            type: "skillEffect",
+            id: f.cfg.id,
+            kind: "ink",
+            name: "墨蚀撕咬",
+            x: Math.round(rx),
+            y: Math.round(ry),
+            tx: Math.round(foe.x),
+            ty: Math.round(foe.y),
+            stacks: f.rageStacks,
+          });
+          if (foe.hp <= 0) {
+            foe.hp = 0;
+            foe.alive = false;
+            foe.action = "death";
+            emit({ tick, t: time, type: "death", id: foe.cfg.id, x: Math.round(foe.x), y: Math.round(foe.y) });
+            emit({ tick, t: time, type: "end", winner: f.cfg.id, duration: time });
+            return true;
+          }
+        }
+      }
+      if ((f.inkRingTimer ?? 0) <= 0) {
+        if (foe.inkTrapFrom === f.cfg.id) {
+          foe.inkTrapTimer = 0;
+          foe.inkTrapFrom = null;
+        }
+        bounceApart(f, foe, 0.88);
+        f.inkRingPhase = "recover";
+        f.inkRingTimer = INK_RECOVER;
+        f.inkRingVictim = null;
+      }
+      return false;
+    }
+
+    if ((f.inkRingTimer ?? 0) <= 0) {
+      f.inkRingPhase = "idle";
+      f.inkRingTimer = 0;
+      f.inkRingVictim = null;
+      f.motionPhase = "idle";
     }
     return false;
   }
@@ -933,7 +1761,6 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
     f.skillCd = clamp(f.cfg.active.cooldown - f.rageStacks * 0.06, 1.05, f.cfg.active.cooldown);
     f.action = "skill";
     f.actionTimer = 0.30;
-    timeSinceInteraction = 0;
     parryCombo = 0;
 
     emit({
@@ -967,10 +1794,12 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
   for (let tick = 1; tick <= maxTicks; tick++) {
     time = tick * DT;
     parryCd = Math.max(0, parryCd - DT);
-    timeSinceInteraction += DT;
 
     let endedByWallSmash = false;
     let endedByBloodDrop = false;
+    let endedByShock = false;
+    let endedByHook = false;
+    let endedByInk = false;
     for (const f of [A, B]) {
       if (!f.alive) continue;
       const foe = f === A ? B : A;
@@ -978,25 +1807,40 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
       f.invulnCd = Math.max(0, f.invulnCd - DT);
       f.actionTimer = Math.max(0, f.actionTimer - DT);
       f.smashTimer = Math.max(0, (f.smashTimer ?? 0) - DT);
+      if (tickWeaponStatuses(f, foe, tick)) {
+        endedByShock = true;
+        break;
+      }
+      if (updateHookShotDuel(f, foe, tick)) {
+        endedByHook = true;
+        break;
+      }
+      if (updateInkRingDuel(f, foe, tick)) {
+        endedByInk = true;
+        break;
+      }
       if (f.actionTimer === 0 && f.action !== "death") f.action = "walk";
 
-      // 若双方超过 0.34~0.48 秒未发生交锋，立刻施加直线追击修正，彻底消灭前5秒冷场绕圈时间
-      const idleLimit = time < 5.6 ? 0.34 : 0.48;
-      if (timeSinceInteraction > idleLimit && (f.smashTimer ?? 0) <= 0) {
-        const [tvx, tvy] = normalize(foe.x - f.x, foe.y - f.y, 1);
-        const [cvx, cvy] = normalize(f.vx, f.vy, 1);
-        const steer = time < 5.6 ? Math.min(0.28, 0.14 + (timeSinceInteraction - idleLimit) * 0.22) : Math.min(0.24, (timeSinceInteraction - idleLimit) * 0.18);
-        [f.vx, f.vy] = normalize(cvx * (1 - steer) + tvx * steer, cvy * (1 - steer) + tvy * steer, currentSpeed(f));
-      }
+      // 基础运动保持直线：只有撞墙、拼刀/受击等招式或专属状态才改向
+      const casterLocked = hookShotActive(f) || (f.inkRingPhase ?? "idle") === "draw";
+      const trapped = inkVictimLocked(f);
+      if (trapped) updateInkVictimMotion(f, time);
 
-      f.x += f.vx * DT;
-      f.y += f.vy * DT;
+      if (!casterLocked) {
+        f.x += f.vx * DT;
+        f.y += f.vy * DT;
+      }
+      clampInkVictimPosition(f);
       f.facing = f.vx >= 0 ? 1 : -1;
 
-      const overdriveSpin = f.scaleKind === "multiweapon" || f.scaleKind === "blooddrop"
-        ? 1
-        : time > 6 ? 1 + (time - 6) * 0.042 : 1;
-      f.weaponAngle += f.spinDir * f.spinSpeed * overdriveSpin * DT;
+      if (weaponMotionKind(f.weaponKind) === "orbit") {
+        const overdriveSpin = f.scaleKind === "multiweapon" || f.scaleKind === "blooddrop"
+          ? 1
+          : time > 6 ? 1 + (time - 6) * 0.042 : 1;
+        f.weaponAngle += f.spinDir * f.spinSpeed * overdriveSpin * DT;
+      } else {
+        updateWeaponPose(f, foe, DT);
+      }
 
       if (f.scaleKind === "blooddrop") {
         // 飞轮随时间持续变大（16s 达到满体型），命中率同步抬升
@@ -1031,7 +1875,7 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
         break;
       }
     }
-    if (endedByWallSmash || endedByBloodDrop) break;
+    if (endedByWallSmash || endedByBloodDrop || endedByShock || endedByHook || endedByInk) break;
 
     if (A.alive && B.alive) {
       const segsA = getBladeSegments(A);
@@ -1056,11 +1900,10 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
           parryCd = hasMultiFan ? 0.46 : 0.26;
           parryCombo = time - lastParryTime <= 1.6 ? parryCombo + 1 : 1;
           lastParryTime = time;
-          timeSinceInteraction = 0;
-          A.spinDir = (A.spinDir * -1) as 1 | -1;
+                A.spinDir = (A.spinDir * -1) as 1 | -1;
           B.spinDir = (B.spinDir * -1) as 1 | -1;
-          A.weaponAngle += A.spinDir * 0.32;
-          B.weaponAngle += B.spinDir * 0.32;
+          if (weaponMotionKind(A.weaponKind) === "orbit") A.weaponAngle += A.spinDir * 0.32;
+          if (weaponMotionKind(B.weaponKind) === "orbit") B.weaponAngle += B.spinDir * 0.32;
           emit({
             tick,
             t: time,
@@ -1120,18 +1963,18 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
           }
         }
 
-        let aCan = A.weaponKind !== "blood_drop" && A.skillCd <= 0 && B.invulnCd <= 0 && aHitPt !== null;
-        let bCan = B.weaponKind !== "blood_drop" && B.skillCd <= 0 && A.invulnCd <= 0 && bHitPt !== null;
+        let aCan = A.weaponKind !== "blood_drop" && A.skillCd <= 0 && B.invulnCd <= 0 && (B.hookTimer ?? 0) <= 0 && (B.inkTrapTimer ?? 0) <= 0 && aHitPt !== null;
+        let bCan = B.weaponKind !== "blood_drop" && B.skillCd <= 0 && A.invulnCd <= 0 && (A.hookTimer ?? 0) <= 0 && (A.inkTrapTimer ?? 0) <= 0 && bHitPt !== null;
 
         // 劣势方绝地反击横扫：当血量落后方贴近对手斩击半径内时，概率触发顺势破防反斩，制造丝血翻盘拉锯感
         const centerDist = Math.hypot(B.x - A.x, B.y - A.y);
-        if (!aCan && bCan && A.weaponKind !== "blood_drop" && A.hp < B.hp * 0.92 && A.skillCd <= 0 && B.invulnCd <= 0 && centerDist <= A.reach + rB + 18) {
+        if (!aCan && bCan && A.weaponKind !== "blood_drop" && (A.inkTrapTimer ?? 0) <= 0 && A.hp < B.hp * 0.92 && A.skillCd <= 0 && B.invulnCd <= 0 && centerDist <= A.reach + rB + 18) {
           if (rng() < 0.48) {
             A.weaponAngle = Math.atan2(B.y - A.y, B.x - A.x);
             aHitPt = { cx: B.x, cy: B.y };
             aCan = true;
           }
-        } else if (!bCan && aCan && B.weaponKind !== "blood_drop" && B.hp < A.hp * 0.92 && B.skillCd <= 0 && A.invulnCd <= 0 && centerDist <= B.reach + rA + 18) {
+        } else if (!bCan && aCan && B.weaponKind !== "blood_drop" && (B.inkTrapTimer ?? 0) <= 0 && B.hp < A.hp * 0.92 && B.skillCd <= 0 && A.invulnCd <= 0 && centerDist <= B.reach + rA + 18) {
           if (rng() < 0.48) {
             B.weaponAngle = Math.atan2(A.y - B.y, A.x - B.x);
             bHitPt = { cx: A.x, cy: A.y };
@@ -1166,7 +2009,7 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
           const first = rng() < aPrefer ? A : B;
           const second = first === A ? B : A;
           const canBodyStrike = (f: FighterState, other: FighterState) =>
-            f.weaponKind !== "blood_drop" && f.skillCd <= 0 && other.invulnCd <= 0;
+            f.weaponKind !== "blood_drop" && f.weaponKind !== "fishing_rod" && f.weaponKind !== "ink_brush" && (f.inkTrapTimer ?? 0) <= 0 && f.skillCd <= 0 && other.invulnCd <= 0 && (other.hookTimer ?? 0) <= 0 && (other.inkTrapTimer ?? 0) <= 0;
           if (canBodyStrike(first, second)) {
             if (castWeaponHit(first, second, tick, midX, midY)) break;
           } else if (canBodyStrike(second, first)) {
@@ -1207,6 +2050,28 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
           bloodDropPhase: f.scaleKind === "blooddrop" ? f.bloodDropPhase : undefined,
           bloodDropGrowth: f.scaleKind === "blooddrop" ? Number((f.bloodDropGrowth ?? 0).toFixed(3)) : undefined,
           bloodDropChance: f.scaleKind === "blooddrop" ? Number((f.bloodDropChance ?? 0).toFixed(3)) : undefined,
+          hookTimer: Number((f.hookTimer ?? 0).toFixed(3)),
+          hookFrom: f.hookFrom,
+          hookShotPhase: f.hookShotPhase,
+          hookShotTimer: Number((f.hookShotTimer ?? 0).toFixed(3)),
+          inkRingPhase: f.inkRingPhase,
+          inkRingTimer: Number((f.inkRingTimer ?? 0).toFixed(3)),
+          inkRingX: Math.round(f.inkRingX ?? 0),
+          inkRingY: Math.round(f.inkRingY ?? 0),
+          inkRingRadius: Math.round(f.inkRingRadius ?? 0),
+          inkRingVictim: f.inkRingVictim,
+          inkTrapTimer: Number((f.inkTrapTimer ?? 0).toFixed(3)),
+          inkTrapFrom: f.inkTrapFrom,
+          inkTrapX: Math.round(f.inkTrapX ?? 0),
+          inkTrapY: Math.round(f.inkTrapY ?? 0),
+          inkTrapRadius: Math.round(f.inkTrapRadius ?? 0),
+          oilTimer: Number((f.oilTimer ?? 0).toFixed(3)),
+          oilPower: Number((f.oilPower ?? 0).toFixed(2)),
+          shockTimer: Number((f.shockTimer ?? 0).toFixed(3)),
+          shockTicks: f.shockTicks ?? 0,
+          motionPhase: f.motionPhase,
+          motionTimer: Number((f.motionTimer ?? 0).toFixed(3)),
+          smashTimer: Number((f.smashTimer ?? 0).toFixed(3)),
           statLabel: f.scaleKind === "blooddrop" ? f.statLabel : undefined,
         });
       }
@@ -1335,6 +2200,10 @@ function computeSkillBallLabel(
 ): string {
   if (f.ballSkillKind === "weapon_guest") {
     const ratio = (f.reach / Math.max(1, f.baseReach)) * 100;
+    if (f.weaponKind === "fishing_rod") return `竿长 ${Math.round(ratio)}%`;
+    if (f.weaponKind === "frying_pan") return `直径 ${Math.round(ratio)}%`;
+    if (f.weaponKind === "electric_racket") return `电弧 ×${2 + Math.floor(f.rageStacks / 2)}`;
+    if (f.weaponKind === "ink_brush") return `牢圈 ${Math.round(ratio)}%`;
     return f.weaponKind === "blood_drop"
       ? `索命飞轮 ${Math.round(ratio)}%`
       : f.scaleKind === "spin" || f.scaleKind === "multiweapon"
@@ -1498,6 +2367,35 @@ function simulateSkillBall(cfgA: FighterConfig, cfgB: FighterConfig, seed: numbe
       timeStopDirX: 0,
       timeStopDirY: 0,
       snakeBounceCount: 0,
+      hookTimer: 0,
+      hookFrom: null,
+      hookShotPhase: "idle",
+      hookShotTimer: 0,
+      hookShotHit: false,
+      hookShotVictim: null,
+      hookShotTickCd: 0,
+      hookShotCharge: 0,
+      inkRingPhase: "idle",
+      inkRingTimer: 0,
+      inkRingX: 0,
+      inkRingY: 0,
+      inkRingRadius: 0,
+      inkRingVictim: null,
+      inkRingTickCd: 0,
+      inkTrapTimer: 0,
+      inkTrapFrom: null,
+      inkTrapX: 0,
+      inkTrapY: 0,
+      inkTrapRadius: 0,
+      oilTimer: 0,
+      oilPower: 0,
+      shockTimer: 0,
+      shockTicks: 0,
+      shockDmg: 0,
+      shockTickCd: 0,
+      shockFrom: null,
+      motionPhase: "idle",
+      motionTimer: 0,
     };
     st.statLabel = computeSkillBallLabel(
       st,
@@ -1788,7 +2686,6 @@ function simulateSkillBall(cfgA: FighterConfig, cfgB: FighterConfig, seed: numbe
     }
   }
 
-  let timeSinceAction = 0;
 
   function effectiveSpeed(f: SkillBallState, foe: SkillBallState): number {
     // 恒定物理基准球速 + 前5秒黄金留存肾上腺素加速（0~3.6s +16% 极速交锋，5.5s 前平滑回落常态）
@@ -1808,6 +2705,7 @@ function simulateSkillBall(cfgA: FighterConfig, cfgB: FighterConfig, seed: numbe
     else if (f.knockbackTimer > 0) mul *= 1.85;
     else if (f.latchedTo) mul *= 1.05;
     else if (f.slowTimer > 0) mul *= 0.64;
+    if ((f.oilTimer ?? 0) > 0) mul *= 0.78;
     return f.cfg.speed * clamp(mul, 0.55, 2.45);
   }
 
@@ -2313,7 +3211,6 @@ function simulateSkillBall(cfgA: FighterConfig, cfgB: FighterConfig, seed: numbe
     const finalTag = tagPrefix ? `${tagPrefix} -${dmg}` : undefined;
     target.action = "hit";
     target.actionTimer = 0.22;
-    timeSinceAction = 0;
 
     emit({
       tick,
@@ -2435,6 +3332,280 @@ function simulateSkillBall(cfgA: FighterConfig, cfgB: FighterConfig, seed: numbe
     return false;
   }
 
+  /** 跨模式鱼竿客人：与对战模式完全一致的抛钩/甩动/收杆状态机，伤害走技能球统一 funnel */
+  function updateHookShotBall(f: SkillBallState, foe: SkillBallState, tick: number): boolean {
+    if (f.ballSkillKind !== "weapon_guest" || f.weaponKind !== "fishing_rod") return false;
+    const phase = f.hookShotPhase ?? "idle";
+    if (phase === "idle") {
+      if (f.skillCd <= 0 && foe.alive) launchHookShot(f, foe, tick, time, rng, emit);
+      return hookShotActive(f);
+    }
+
+    f.vx = 0;
+    f.vy = 0;
+    f.hookShotTickCd = Math.max(0, (f.hookShotTickCd ?? 0) - DT);
+    f.hookShotTimer = Math.max(0, (f.hookShotTimer ?? 0) - DT);
+
+    if (phase === "launch") {
+      if ((f.hookShotTimer ?? 0) > 0) return true;
+      const tip = hookTip(f);
+      if (f.hookShotHit && f.hookShotVictim === foe.cfg.id && foe.alive) {
+        f.hookShotPhase = "latched";
+        f.hookShotTimer = HOOK_LATCH;
+        f.hookShotTickCd = 0.06;
+        foe.hookTimer = HOOK_LATCH;
+        foe.hookFrom = f.cfg.id;
+        evolveBall(f, tick);
+        const raw = Math.round((24 + f.rageStacks * 2.2) * (time > 8.5 ? Math.max(0.78, 1 - (time - 8.5) * 0.022) : 1));
+        emit({
+          tick,
+          t: time,
+          type: "skill",
+          id: f.cfg.id,
+          target: foe.cfg.id,
+          name: f.cfg.active.name,
+          x: Math.round(foe.x),
+          y: Math.round(foe.y),
+          fx: "bolt",
+        });
+        if (applyDamage(f, foe, raw, tick, "甩钩命中")) return true;
+        emit({
+          tick,
+          t: time,
+          type: "skillEffect",
+          id: f.cfg.id,
+          kind: "hook",
+          name: "咬钩甩动",
+          x: Math.round(tip.x),
+          y: Math.round(tip.y),
+          tx: Math.round(foe.x),
+          ty: Math.round(foe.y),
+          stacks: f.rageStacks,
+        });
+      } else {
+        f.hookShotPhase = "return";
+        f.hookShotTimer = HOOK_RETURN;
+        f.skillCd = Math.max(f.skillCd, 0.26);
+        emit({
+          tick,
+          t: time,
+          type: "skillEffect",
+          id: f.cfg.id,
+          kind: "hook",
+          name: "空勾收杆",
+          x: Math.round(tip.x),
+          y: Math.round(tip.y),
+          tx: Math.round(tip.x + Math.cos(f.weaponAngle) * 40),
+          ty: Math.round(tip.y + Math.sin(f.weaponAngle) * 40),
+          stacks: f.rageStacks,
+        });
+      }
+      return true;
+    }
+
+    if (phase === "latched") {
+      if (foe.alive && (f.hookShotTickCd ?? 0) <= 0) {
+        const dmg = Math.max(3, Math.round(3 + f.rageStacks * 0.50 + time * 0.08));
+        f.hookShotTickCd = 0.21;
+        if (applyDamage(f, foe, dmg, tick, "甩钩撕咬", false)) return true;
+      }
+      if ((f.hookShotTimer ?? 0) <= 0) {
+        foe.hookTimer = 0;
+        foe.hookFrom = null;
+        const [kx, ky] = normalize(foe.x - f.x, foe.y - f.y, effectiveSpeed(foe, f) * 0.92);
+        foe.vx = kx;
+        foe.vy = ky;
+        foe.knockbackTimer = Math.max(foe.knockbackTimer, 0.12);
+        f.hookShotPhase = "recover";
+        f.hookShotTimer = HOOK_RECOVER;
+        f.hookShotHit = false;
+        f.hookShotVictim = null;
+      }
+      return true;
+    }
+
+    if ((f.hookShotTimer ?? 0) > 0) return true;
+    if (phase === "return") {
+      f.hookShotPhase = "recover";
+      f.hookShotTimer = HOOK_RECOVER;
+      f.hookShotHit = false;
+      f.hookShotVictim = null;
+      return true;
+    }
+    f.hookShotPhase = "idle";
+    f.hookShotTimer = 0;
+    f.motionPhase = "idle";
+    return false;
+  }
+
+  /** 跨模式墨判官客人：与对战模式相同的圈禁状态机，伤害走技能球统一 funnel */
+  function snapInkRingBall(f: SkillBallState, foe: SkillBallState, tick: number, rx: number, ry: number, radius: number): boolean {
+    f.inkRingPhase = "snap";
+    f.inkRingTimer = INK_SNAP;
+    f.inkRingVictim = foe.cfg.id;
+    f.inkRingTickCd = 0.05;
+    foe.inkTrapTimer = INK_SNAP;
+    foe.inkTrapFrom = f.cfg.id;
+    foe.inkTrapX = rx;
+    foe.inkTrapY = ry;
+    foe.inkTrapRadius = radius;
+    foe.action = "hit";
+    foe.actionTimer = 0.22;
+    evolveBall(f, tick);
+    emit({
+      tick,
+      t: time,
+      type: "skill",
+      id: f.cfg.id,
+      target: foe.cfg.id,
+      name: f.cfg.active.name,
+      x: Math.round(foe.x),
+      y: Math.round(foe.y),
+      fx: "whirl",
+    });
+    const raw = Math.round((28 + f.rageStacks * 2.4) * (time > 8.5 ? Math.max(0.78, 1 - (time - 8.5) * 0.022) : 1));
+    const ended = applyDamage(f, foe, raw, tick, "墨链锁喉");
+    emit({
+      tick,
+      t: time,
+      type: "skillEffect",
+      id: f.cfg.id,
+      kind: "ink",
+      name: "墨链锁喉",
+      x: Math.round(rx),
+      y: Math.round(ry),
+      tx: Math.round(foe.x),
+      ty: Math.round(foe.y),
+      stacks: f.rageStacks,
+    });
+    return ended;
+  }
+
+  function updateInkRingBall(f: SkillBallState, foe: SkillBallState, tick: number): boolean {
+    if (f.ballSkillKind !== "weapon_guest" || f.weaponKind !== "ink_brush") return false;
+    const phase = f.inkRingPhase ?? "idle";
+    if (phase === "idle") {
+      if (f.skillCd <= 0 && foe.alive) {
+        f.inkRingPhase = "draw";
+        f.inkRingTimer = INK_DRAW;
+        f.inkRingX = f.x;
+        f.inkRingY = f.y;
+        f.inkRingRadius = inkRingRadius(f);
+        f.inkRingVictim = null;
+        f.inkRingTickCd = 0;
+        f.skillCd = Math.max(f.skillCd, f.cfg.active.cooldown + 0.62);
+        f.action = "skill";
+        f.actionTimer = INK_DRAW;
+        emit({
+          tick,
+          t: time,
+          type: "skillEffect",
+          id: f.cfg.id,
+          kind: "ink",
+          name: "落笔成牢",
+          x: Math.round(f.x),
+          y: Math.round(f.y),
+          tx: Math.round(f.x),
+          ty: Math.round(f.y),
+          stacks: f.inkRingRadius,
+        });
+      }
+      return (f.inkRingPhase ?? "idle") !== "idle";
+    }
+
+    f.inkRingTimer = Math.max(0, (f.inkRingTimer ?? 0) - DT);
+    const rx = f.inkRingX ?? f.x;
+    const ry = f.inkRingY ?? f.y;
+    const radius = f.inkRingRadius ?? inkRingRadius(f);
+    const foeDist = Math.hypot(foe.x - rx, foe.y - ry);
+
+    if (phase === "draw") {
+      if ((f.inkRingTimer ?? 0) > 0) return true;
+      if (foe.alive && foeDist <= radius + 30) return snapInkRingBall(f, foe, tick, rx, ry, radius);
+      f.inkRingPhase = "active";
+      f.inkRingTimer = INK_TRAP_LIFE;
+      emit({
+        tick,
+        t: time,
+        type: "skillEffect",
+        id: f.cfg.id,
+        kind: "ink",
+        name: "空圈留印",
+        x: Math.round(rx),
+        y: Math.round(ry),
+        tx: Math.round(rx),
+        ty: Math.round(ry),
+        stacks: radius,
+      });
+      return true;
+    }
+
+    if (phase === "active") {
+      if (foe.alive && foeDist <= radius * 1.55) {
+        const [px, py] = normalize(rx - foe.x, ry - foe.y, effectiveSpeed(foe, f) * 0.46);
+        foe.vx = foe.vx * 0.30 + px;
+        foe.vy = foe.vy * 0.30 + py;
+          }
+      if (foe.alive && (foe.inkTrapTimer ?? 0) <= 0 && foeDist <= radius) return snapInkRingBall(f, foe, tick, rx, ry, radius);
+      if ((f.inkRingTimer ?? 0) <= 0) {
+        f.inkRingPhase = "recover";
+        f.inkRingTimer = INK_RECOVER;
+      }
+      return true;
+    }
+
+    if (phase === "snap") {
+      f.inkRingTickCd = Math.max(0, (f.inkRingTickCd ?? 0) - DT);
+      if (foe.alive && foe.inkTrapFrom === f.cfg.id) {
+        foe.inkTrapTimer = Math.max(foe.inkTrapTimer ?? 0, f.inkRingTimer ?? 0);
+        foe.inkTrapX = rx;
+        foe.inkTrapY = ry;
+        foe.inkTrapRadius = radius;
+        if ((f.inkRingTickCd ?? 0) <= 0) {
+          const dmg = Math.max(3, Math.round(4 + f.rageStacks * 0.55 + time * 0.08));
+          f.inkRingTickCd = INK_DOT_CD;
+          if (applyDamage(f, foe, dmg, tick, "墨蚀撕咬", false)) return true;
+          emit({
+            tick,
+            t: time,
+            type: "skillEffect",
+            id: f.cfg.id,
+            kind: "ink",
+            name: "墨蚀撕咬",
+            x: Math.round(rx),
+            y: Math.round(ry),
+            tx: Math.round(foe.x),
+            ty: Math.round(foe.y),
+            stacks: f.rageStacks,
+          });
+        }
+      }
+      if ((f.inkRingTimer ?? 0) <= 0) {
+        if (foe.inkTrapFrom === f.cfg.id) {
+          foe.inkTrapTimer = 0;
+          foe.inkTrapFrom = null;
+        }
+        const [kx, ky] = normalize(foe.x - f.x, foe.y - f.y, effectiveSpeed(foe, f) * 0.88);
+        foe.vx = kx;
+        foe.vy = ky;
+        foe.knockbackTimer = Math.max(foe.knockbackTimer, 0.12);
+        f.inkRingPhase = "recover";
+        f.inkRingTimer = INK_RECOVER;
+        f.inkRingVictim = null;
+      }
+      return true;
+    }
+
+    if ((f.inkRingTimer ?? 0) <= 0) {
+      f.inkRingPhase = "idle";
+      f.inkRingTimer = 0;
+      f.inkRingVictim = null;
+      f.motionPhase = "idle";
+      return false;
+    }
+    return true;
+  }
+
   function spawnSpiderWeb(spider: SkillBallState, tick: number, x1: number, y1: number, x2: number, y2: number) {
     if (Math.hypot(x2 - x1, y2 - y1) < 160) return;
     if (webs.length >= 10) {
@@ -2465,7 +3636,6 @@ function simulateSkillBall(cfgA: FighterConfig, cfgB: FighterConfig, seed: numbe
   const maxTicks = Math.floor(TICK_RATE * maxDuration);
   for (let tick = 1; tick <= maxTicks; tick++) {
     time = tick * DT;
-    timeSinceAction += DT;
 
     for (const w of webs) {
       const wOwner = w.owner === "A" ? A : B;
@@ -2500,6 +3670,50 @@ function simulateSkillBall(cfgA: FighterConfig, cfgB: FighterConfig, seed: numbe
       f.freezeCd = Math.max(0, f.freezeCd - DT);
       f.subHitCd = Math.max(0, f.subHitCd - DT);
       f.timeStopCd = Math.max(0, f.timeStopCd - DT);
+
+      // 另类武器持续状态（跨模式客人同样生效）
+      const wasHooked = (f.hookTimer ?? 0) > 0;
+      f.hookTimer = Math.max(0, (f.hookTimer ?? 0) - DT);
+      if ((f.hookTimer ?? 0) > 0 && f.hookFrom) {
+        const source = f.hookFrom === "A" ? A : B;
+        const dx = f.x - source.x;
+        const dy = f.y - source.y;
+        const d = Math.max(0.001, Math.hypot(dx, dy));
+        const [pullX, pullY] = normalize(-dx, -dy, effectiveSpeed(f, source) * 0.34);
+        const swing = Math.sin(time * 27 + (f.cfg.id === "A" ? 0 : 1.4)) * effectiveSpeed(f, source) * 0.94;
+        f.vx = pullX + (-dy / d) * swing;
+        f.vy = pullY + (dx / d) * swing;
+      } else if (wasHooked) {
+        const source = f.hookFrom === "A" ? A : B;
+        const [kx, ky] = normalize(f.x - source.x, f.y - source.y, effectiveSpeed(f, source) * 1.18);
+        f.vx = kx;
+        f.vy = ky;
+        f.knockbackTimer = Math.max(f.knockbackTimer, 0.14);
+        f.hookFrom = null;
+      }
+      f.oilTimer = Math.max(0, (f.oilTimer ?? 0) - DT);
+      f.shockTimer = Math.max(0, (f.shockTimer ?? 0) - DT);
+      f.shockTickCd = Math.max(0, (f.shockTickCd ?? 0) - DT);
+      if ((f.shockTimer ?? 0) > 0 && (f.shockTickCd ?? 0) <= 0 && (f.shockTicks ?? 0) > 0) {
+        const dmg = Math.max(1, Math.round(f.shockDmg ?? 5));
+        const source = f.shockFrom === "A" ? A : B;
+        f.shockTicks = (f.shockTicks ?? 0) - 1;
+        f.shockTickCd = 0.20;
+        emit({
+          tick,
+          t: time,
+          type: "skillEffect",
+          id: source.cfg.id,
+          kind: "shock",
+          name: "电链残留",
+          x: Math.round(source.x),
+          y: Math.round(source.y),
+          tx: Math.round(f.x),
+          ty: Math.round(f.y),
+          stacks: f.shockTicks ?? 0,
+        });
+        if (applyDamage(source, f, dmg, tick, "电链灼烧", false)) break;
+      }
 
       if (f.ballSkillKind === "one_punch") {
         f.punchCharge = Math.min(100, f.punchCharge + 31 * DT);
@@ -2859,36 +4073,40 @@ function simulateSkillBall(cfgA: FighterConfig, cfgB: FighterConfig, seed: numbe
         continue;
       }
 
-      // 2. 全场紧凑追击物理 V4.0：全程杜绝超过 0.50s 的对角线散步真空期，让两颗主球与巨型召唤物始终在中场高燃绞杀！
-      const idleLimit = time < 5.6 ? 0.36 : 0.50;
-      if (
-        (f.ballSkillKind === "one_punch" && f.punchCharge >= 95) ||
-        (timeSinceAction > idleLimit && f.knockbackTimer <= 0)
-      ) {
-        const steer =
-          f.ballSkillKind === "one_punch" && f.punchCharge >= 95
-            ? 0.065
-            : time < 5.6
-              ? 0.16
-              : 0.14;
-        if (f.ballSkillKind === "one_punch" && f.punchCharge >= 95) {
-          f.slowTimer = 0; // 认真一拳满蓄力突进时无视减速泥潭
-        }
+      // 2. 基础运动保持直线：只有撞墙、拼刀/受击等招式或专属状态才改向
+      // 姜太公抛竿期间施法者定身；墨判官点地成圈期间定身；被钩/被锁目标由专属状态机接管位移
+      const hookCasterLocked = updateHookShotBall(f, foe, tick);
+      updateInkRingBall(f, foe, tick);
+      const inkVictim = inkVictimLocked(f);
+      const casterLocked = hookCasterLocked || (f.inkRingPhase ?? "idle") === "draw";
+      const hookedTarget = (f.hookTimer ?? 0) > 0;
+      const locked = casterLocked || hookedTarget || inkVictim;
+      if (inkVictim) updateInkVictimMotion(f, time);
+      if (!locked && f.ballSkillKind === "one_punch" && f.punchCharge >= 95) {
+        // 认真一拳满蓄力突进属于招式效果，保留其朝对手修正
+        f.slowTimer = 0;
         const [tvx, tvy] = normalize(foe.x - f.x, foe.y - f.y, 1);
         const [cvx, cvy] = normalize(f.vx, f.vy, 1);
-        [f.vx, f.vy] = normalize(cvx * (1 - steer) + tvx * steer, cvy * (1 - steer) + tvy * steer, effectiveSpeed(f, foe));
-      } else {
+        [f.vx, f.vy] = normalize(cvx * 0.935 + tvx * 0.065, cvy * 0.935 + tvy * 0.065, effectiveSpeed(f, foe));
+      } else if (!locked) {
         [f.vx, f.vy] = normalize(f.vx, f.vy, effectiveSpeed(f, foe));
       }
 
-      f.x += f.vx * DT;
-      f.y += f.vy * DT;
+      if (!casterLocked) {
+        f.x += f.vx * DT;
+        f.y += f.vy * DT;
+      }
+      clampInkVictimPosition(f);
       f.facing = f.vx >= 0 ? 1 : -1;
 
       if (f.ballSkillKind === "weapon_guest") {
-        // 武器客人：环绕武器按自身转速持续旋转，血滴子飞轮随时间成长
-        const overdrive = f.scaleKind === "multiweapon" || f.scaleKind === "blooddrop" ? 1 : time > 6 ? 1 + (time - 6) * 0.042 : 1;
-        f.weaponAngle += f.spinDir * f.spinSpeed * overdrive * DT;
+        // 武器客人：环绕武器继续旋转；另类武器按自身姿态指向/挥拍/前刺
+        if (weaponMotionKind(f.weaponKind) === "orbit") {
+          const overdrive = f.scaleKind === "multiweapon" || f.scaleKind === "blooddrop" ? 1 : time > 6 ? 1 + (time - 6) * 0.042 : 1;
+          f.weaponAngle += f.spinDir * f.spinSpeed * overdrive * DT;
+        } else {
+          updateWeaponPose(f, foe, DT);
+        }
         if (f.scaleKind === "blooddrop") {
           f.reach = Math.round(f.baseReach * (1 + 0.72 * Math.min(1, time / 16) + f.rageStacks * 0.02));
           f.statLabel = computeSkillBallLabel(f, 0, 0, 0, 0);
@@ -4332,7 +5550,9 @@ function simulateSkillBall(cfgA: FighterConfig, cfgB: FighterConfig, seed: numbe
         for (const [hitter, target] of pairs) {
           if (!hitter.alive || !target.alive) break;
           if (hitter.frozenTimer > 0) continue;
-          if (hitter.skillCd <= 0 && target.invulnCd <= 0) {
+          // 被鱼钩甩住的目标失去反击能力，避免"被控住还能贴脸输出"
+          if ((hitter.hookTimer ?? 0) > 0 || (target.hookTimer ?? 0) > 0) continue;
+          if (hitter.skillCd <= 0 && target.invulnCd <= 0 && (target.inkTrapTimer ?? 0) <= 0 && (hitter.inkTrapTimer ?? 0) <= 0) {
             hitter.skillCd = 0.36;
             target.invulnCd = 0.16;
             if (hitter.ballSkillKind === "spider_web") {
@@ -4372,7 +5592,12 @@ function simulateSkillBall(cfgA: FighterConfig, cfgB: FighterConfig, seed: numbe
               }
             }
 
-            if (hitter.ballSkillKind === "weapon_guest") {
+            if (
+              hitter.ballSkillKind === "weapon_guest" &&
+              (hitter.weaponKind === "fishing_rod" || hitter.weaponKind === "ink_brush")
+            ) {
+              // 鱼竿与判官笔不参加贴身冲撞：命中与扣血只由各自的专属状态机结算
+            } else if (hitter.ballSkillKind === "weapon_guest") {
               // 武器客人：按武器流派结算命中，伤害与进化全部走技能球统一 funnel
               if (hitter.weaponKind === "blood_drop") {
                 evolveBall(hitter, tick);
@@ -4408,7 +5633,20 @@ function simulateSkillBall(cfgA: FighterConfig, cfgB: FighterConfig, seed: numbe
               } else {
                 evolveBall(hitter, tick);
                 // 跨模式平衡：武器客人伤害对齐技能球同量级（36+层数×3.6），并把节奏曲线改为 8.5s 后减速，确保对局能撑到 20s+
-                const rawBase = hitter.weaponKind === "hammer" ? 42 : hitter.weaponKind === "greatsword" ? 38 : hitter.weaponKind === "scythe" ? 44 : 36;
+                const rawBase =
+                  hitter.weaponKind === "hammer"
+                    ? 42
+                    : hitter.weaponKind === "scythe"
+                      ? 44
+                        : hitter.weaponKind === "fishing_rod"
+                          ? 34
+                          : hitter.weaponKind === "frying_pan"
+                          ? 46
+                          : hitter.weaponKind === "electric_racket"
+                            ? 38
+                            : hitter.weaponKind === "greatsword"
+                              ? 38
+                              : 36;
                 const weaponDmg = Math.round((rawBase + hitter.rageStacks * 3.4) * (time > 8.5 ? Math.max(0.78, 1 - (time - 8.5) * 0.022) : 1));
                 emit({
                   tick,
@@ -4419,8 +5657,9 @@ function simulateSkillBall(cfgA: FighterConfig, cfgB: FighterConfig, seed: numbe
                   name: hitter.cfg.active.name,
                   x: Math.round(target.x),
                   y: Math.round(target.y),
-                  fx: hitter.weaponKind === "hammer" ? "whirl" : "bolt",
+                  fx: hitter.weaponKind === "hammer" || hitter.weaponKind === "frying_pan" ? "whirl" : "bolt",
                 });
+                triggerWeaponStatus(hitter, target, weaponDmg, tick, time, emit);
                 if (applyDamage(hitter, target, weaponDmg, tick, `武器斩击 -${weaponDmg}`)) break;
               }
             } else if (hitter.ballSkillKind === "rider_turbo") {
@@ -4491,6 +5730,28 @@ function simulateSkillBall(cfgA: FighterConfig, cfgB: FighterConfig, seed: numbe
           punchCharge: Math.round(f.punchCharge),
           slowed: f.slowTimer > 0,
           frozen: f.frozenTimer > 0,
+          hookTimer: Number((f.hookTimer ?? 0).toFixed(3)),
+          hookFrom: f.hookFrom,
+          hookShotPhase: f.hookShotPhase,
+          hookShotTimer: Number((f.hookShotTimer ?? 0).toFixed(3)),
+          inkRingPhase: f.inkRingPhase,
+          inkRingTimer: Number((f.inkRingTimer ?? 0).toFixed(3)),
+          inkRingX: Math.round(f.inkRingX ?? 0),
+          inkRingY: Math.round(f.inkRingY ?? 0),
+          inkRingRadius: Math.round(f.inkRingRadius ?? 0),
+          inkRingVictim: f.inkRingVictim,
+          inkTrapTimer: Number((f.inkTrapTimer ?? 0).toFixed(3)),
+          inkTrapFrom: f.inkTrapFrom,
+          inkTrapX: Math.round(f.inkTrapX ?? 0),
+          inkTrapY: Math.round(f.inkTrapY ?? 0),
+          inkTrapRadius: Math.round(f.inkTrapRadius ?? 0),
+          oilTimer: Number((f.oilTimer ?? 0).toFixed(3)),
+          oilPower: Number((f.oilPower ?? 0).toFixed(2)),
+          shockTimer: Number((f.shockTimer ?? 0).toFixed(3)),
+          shockTicks: f.shockTicks ?? 0,
+          motionPhase: f.motionPhase,
+          motionTimer: Number((f.motionTimer ?? 0).toFixed(3)),
+          smashTimer: Number((f.smashTimer ?? 0).toFixed(3)),
           vx: Math.round(f.vx),
           vy: Math.round(f.vy),
         });
