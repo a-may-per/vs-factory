@@ -1153,8 +1153,10 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
       caster.reach = Math.min(Math.round(caster.baseReach * 2.18), Math.round(caster.baseReach * (1 + s * 0.118)));
       caster.spinSpeed = Math.min(caster.baseSpinSpeed * 1.80, caster.baseSpinSpeed * (1 + s * 0.08));
     } else if (caster.scaleKind === "spin") {
-      // 超音速双锯 / 风火轮：转速从 100% 狂飙至 520% 等离子全圆光轮！
-      caster.spinSpeed = Math.min(caster.baseSpinSpeed * 5.2, caster.baseSpinSpeed * (1 + s * 0.42));
+      // 超音速双锯 / 风火轮：保留越打越快的成长感，但按刃数限制角速度，
+      // 避免 30fps 采样下每帧转角逼近 180° 产生频闪（视觉上像倒转/减速）
+      const aliasSafeSpin = (2 * Math.PI * 0.44 * TICK_RATE) / (MOVE_EVERY * Math.max(2, caster.bladeCount));
+      caster.spinSpeed = Math.min(aliasSafeSpin, caster.baseSpinSpeed * (1 + s * 0.42));
       caster.reach = Math.min(Math.round(caster.baseReach * 1.62), Math.round(caster.baseReach * (1 + s * 0.062)));
     } else if (caster.scaleKind === "multiweapon") {
       // 千刃绞肉机：每层进化实打实 +1 把飞刀，从 3 把一路分裂成 12 把全圆电风扇刀轮！
@@ -1834,7 +1836,7 @@ export function simulate(cfgA: FighterConfig, cfgB: FighterConfig, seed: number,
       f.facing = f.vx >= 0 ? 1 : -1;
 
       if (weaponMotionKind(f.weaponKind) === "orbit") {
-        const overdriveSpin = f.scaleKind === "multiweapon" || f.scaleKind === "blooddrop"
+        const overdriveSpin = f.scaleKind === "multiweapon" || f.scaleKind === "blooddrop" || f.scaleKind === "spin"
           ? 1
           : time > 6 ? 1 + (time - 6) * 0.042 : 1;
         f.weaponAngle += f.spinDir * f.spinSpeed * overdriveSpin * DT;
